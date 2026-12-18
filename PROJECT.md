@@ -27,10 +27,17 @@ The repository contains two applications:
 | `flutter analyze` | ✅ 0 errors/warnings, 13 info lints (`material.dart` SDK deprecation notice) |
 | `flutter build web --release` | ✅ builds to `frontend/build/web` |
 | Databases | MySQL schema via Alembic revision `6713e6d625cb` (initial schema) |
-| Git repository | ❌ none in workspace root |
+| Git repository | ✅ initialized in root (`main` branch), baseline commit `03f220b`, root `.gitignore` |
 
 ### Completed in this cycle (2026-12-18)
 
+**Step 1 — Repository hygiene & secrets**
+- Added root `.gitignore` (ignores `.vs/`, `.vscode/`, env files except `.env.example`, logs, `backend/uploads/`, `.venv`, caches, `frontend/android/build/`, and the unrelated root leftovers).
+- Initialized git (`main`) and made the baseline import commit (`03f220b`, 109 tracked files). Confirmed `backend/.env`, `uploads/`, logs and unrelated leftovers are untracked/ignored.
+- Secret audit: `JWT_SECRET` is a 64-char random hex value, the DB password is a 12-char alphanumeric value stored only in the ignored `backend/.env`, and neither value appears anywhere else in the workspace. `.env.example` remains the tracked template. **MySQL root password rotation is left to the owner** (if `.env` was ever shared); it wasn't changed here because other local apps may also use that root login.
+- Stray files: `zentrade-faq.html`, `firebase-debug.log` and `backend/uvicorn.*.log` kept on disk and ignored via `.gitignore` (not deleted). The leftover `backend/uploads/a11b43a7….pdf` is **not** orphaned — it matches the single `notes` row in MySQL, and `uploads/` is ignored as runtime data.
+
+**Earlier in this cycle — app fixes & features**
 - Fixed stale login widget test; login screen copy/button assertions, frame pumping around the looping marquee.
 - Fixed multiple login layout overflows (testimonial card, marquee strip, brand panel height, remember-me row, narrow widths).
 - Wired the **Remember me** checkbox: unchecked = token kept in memory only, saved token cleared.
@@ -77,6 +84,7 @@ The repository contains two applications:
 
 ```
 Acadlink/
+├─ .gitignore                      root ignore rules (secrets, logs, IDE, leftovers)
 ├─ PROJECT.md                      ← this document
 ├─ backend/
 │  ├─ .env                         local secrets (ignored by git; DO NOT share)
@@ -338,11 +346,12 @@ flutter build web --release
 
 ## 9. Runtime Data & Known Artifacts
 
-- `backend/uploads/`: contains a leftover `a11b43a7…pdf` (~658 KB) not referenced by tests; likely manual-test residue.
-- `backend/uvicorn.out.log`, `backend/uvicorn.err.log`: old run logs (ignored).
-- `backend/.env`: contains real-looking MySQL root password and JWT secret; protected only by `.gitignore` (no git repo currently). **Rotate/avoid sharing.**
-- Root `zentrade-faq.html`: unrelated ZENTRADE FAQ page with mojibake title; not referenced by AcadLink.
-- Root `firebase-debug.log`: empty leftover.
+- `backend/uploads/`: contains `a11b43a7…pdf` (~658 KB), which matches the single `notes` row currently in MySQL — it is live data, not an orphan. The directory is ignored by git as runtime data.
+- `backend/uvicorn.out.log`, `backend/uvicorn.err.log`: old run logs, ignored via `*.log`.
+- `backend/.env`: local secrets (MySQL root password + `JWT_SECRET`), ignored by both root and `backend/.gitignore`. The JWT secret is a 64-char random hex string; the DB password is 12-char alphanumeric and appears nowhere else in the workspace. **Never commit; rotate the DB password if this file has ever been shared.**
+- Root `zentrade-faq.html`: unrelated ZENTRADE FAQ page with mojibake title; kept on disk, ignored via root `.gitignore`.
+- Root `firebase-debug.log`: empty leftover; kept on disk, ignored via root `.gitignore` (also matches `*.log`).
+- `.vs/`, `.vscode/`: IDE state/config, ignored (the machine-specific `.vscode/settings.json` is not tracked).
 
 ---
 
@@ -359,7 +368,8 @@ flutter build web --release
 
 | Date | Change |
 |---|---|
-| 2026-12-18 | Initial full-project audit and fixes: login overflow/responsive fixes, remember-me wiring, test repairs (6+1 → 13 passing), backend download-token guard, My Reports tab, admin queue status filters, CLI `set-password`, login placeholder cleanup, AsyncList `setState` Future bug fix, web title/manifest branding, new tests. |
+| 2026-12-18 | **Step 1 done:** added root `.gitignore`, initialized git (`main`) with baseline commit `03f220b` (109 files), audited secrets (no leaks outside ignored `backend/.env`; DB password still owner-rotatable), kept unrelated leftovers on disk but ignored, confirmed uploaded PDF matches a real `notes` row. |
+| 2026-12-18 | Initial full-project audit and fixes: login overflow/responsive fixes, remember-me wiring, test repairs (6+1 → 13 passing), backend download-token guard, My Reports tab, admin queue status filters, CLI `set-password`, login placeholder cleanup, AsyncList `setState` Future bug fix, web title/manifest branding, new tests. Created `PROJECT.md`. |
 
 ---
 
@@ -367,11 +377,11 @@ flutter build web --release
 
 Work through these step by step; tick items and update the changelog as each completes.
 
-### Step 1 — Repository hygiene & secrets (recommended first)
-- [ ] Rotate the MySQL password currently stored in `backend/.env` if it has ever been shared.
-- [ ] Decide what to do with root `zentrade-faq.html`, `firebase-debug.log`, `backend/uvicorn.*.log`, leftover `backend/uploads/*.pdf`.
-- [ ] Add root `.gitignore` (currently none) and initialize git so history/rollback is possible.
-- [ ] Confirm `.env` stays untracked and `.env.example` is the documented template.
+### Step 1 — Repository hygiene & secrets ✅ (2026-12-18)
+- [x] Audit the secrets in `backend/.env`: `JWT_SECRET` is a strong 64-char random hex string and the DB password appears nowhere else in the workspace. **Owner action still open:** rotate the MySQL password out-of-band if `.env` was ever shared (not changed here because other local apps may also use the `root` login).
+- [x] Decided stray files: root `zentrade-faq.html`, `firebase-debug.log`, and `backend/uvicorn.*.log` stay on disk but are ignored via `.gitignore`. Leftover `backend/uploads/a11b43a7….pdf` is referenced by the live `notes` row, so it is kept (and `uploads/` is ignored).
+- [x] Added root `.gitignore` and initialized git (`main`, baseline commit `03f220b`); also ignored `frontend/android/build/` which slipped past the nested gitignore.
+- [x] Confirmed `backend/.env` is untracked and `backend/.env.example` is the tracked, documented template.
 
 ### Step 2 — Login/brand polish
 - [ ] Replace remote CloudFront brand image with a bundled `assets/` image (remove network dependency).
