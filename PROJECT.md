@@ -7,7 +7,7 @@
 
 ## 1. Overview
 
-AcadLink is a student companion app with a shared notes library, announcements, personal timetable, and a reporting/moderation system. Students self-register; admins are created via CLI or promoted by another admin. Student-submitted notes and announcements go through admin moderation before becoming visible to everyone.
+AcadLink is a student companion app with a shared notes library, announcements, personal timetable, and a reporting/moderation system. Students self-register; entering the optional server-side admin signup code during registration creates an admin, and admins can also be created via CLI or promoted by another admin. Student-submitted notes and announcements go through admin moderation before becoming visible to everyone.
 
 The repository contains two applications:
 
@@ -22,8 +22,8 @@ The repository contains two applications:
 
 | Check | Status |
 |---|---|
-| Backend tests (`pytest`) | ✅ 50 passed |
-| Frontend tests (`flutter test`) | ✅ 23 passed |
+| Backend tests (`pytest`) | ✅ 51 passed |
+| Frontend tests (`flutter test`) | ✅ 25 passed |
 | `flutter analyze` | ✅ 0 errors/warnings, 13 info lints (`material.dart` SDK deprecation notice) |
 | `flutter build web --release` | ✅ builds to `frontend/build/web` |
 | Android debug build (`flutter build apk --debug`) | ✅ built, installed, and launched on TECNO KM5 (Android 15 / API 35) |
@@ -31,6 +31,11 @@ The repository contains two applications:
 | Git repositories | ✅ split into two public repos (`main`): `Roymak237/acadlink-backend` (`backend/`) and `Roymak237/acadlink-frontend` (`frontend/`); root folder is no longer a git repo |
 
 ### Completed in this cycle (2026-12-18 – 2026-12-21)
+
+**Admin signup code (2026-12-21)**
+- **Backend:** added optional `ADMIN_SIGNUP_CODE` setting (blank/unset disables admin signup) and optional `admin_code` field on `POST /api/auth/register` (trimmed, max 256 chars). A blank code registers a normal `student`; a non-blank code is compared server-side against `ADMIN_SIGNUP_CODE` with constant-time `hmac.compare_digest` — a match creates an `admin`, while a wrong code or disabled feature returns `403 Invalid admin access code`. Registration rate limiting still applies. No schema change/migration. `.env.example` documents the variable; a random code was generated into the local ignored `.env` for development.
+- **Frontend:** registration mode now shows an optional **Admin access code** field (obscured with the password visibility toggle, blank = student). `ApiClient.register` / `AuthState.register` accept `adminCode` and send `admin_code` only when non-blank; backend errors surface in the form. Existing CLI/promotion admin paths remain.
+- **Tests:** backend 50 → 51 passed (`test_admin_signup_code_creates_admin`: disabled/wrong code 403, valid code creates working admin, blank code still student); frontend 23 → 25 passed (API request-body test for trimmed/omitted `admin_code` + registration widget flow landing as admin). `flutter analyze` unchanged at 13 pre-existing infos.
 
 **Admin user management: suspend & delete (2026-12-21)**
 - **Backend:** added `users.is_active` (`Boolean`, default true) with Alembic revision `9f2c1a7b4d8e`; applied to local MySQL (`alembic upgrade head`). `UserOut` now includes `is_active`.
@@ -203,6 +208,7 @@ Acadlink/
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Login window |
 | `REGISTER_RATE_LIMIT_ATTEMPTS` | `10` | Registrations per client IP per window |
 | `REGISTER_RATE_LIMIT_WINDOW_SECONDS` | `60` | Registration window |
+| `ADMIN_SIGNUP_CODE` | unset/blank | Optional secret; entering it as `admin_code` on registration creates an admin (constant-time compare, never logged). Leave unset to force student signups. |
 
 ### 5.2 Data Model
 
@@ -217,7 +223,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 ### 5.3 Security & Validation Rules
 
 - Passwords: min 8 chars, max 72 UTF-8 bytes (bcrypt limit), hashed with bcrypt.
-- Emails normalized to lowercase; registration always creates `student` (any `role` in body ignored).
+- Emails normalized to lowercase; client-supplied `role` on registration is ignored. Accounts are `student` unless a non-blank `admin_code` matches the configured `ADMIN_SIGNUP_CODE` (constant-time comparison; wrong code or unset setting → `403 Invalid admin access code`).
 - Failed login for unknown email runs a dummy bcrypt check (timing equalizer).
 - Access routes require `Authorization: Bearer <token>`; `type` claim must be `access` (or `download` for file links).
 - Visibility: approved notes/announcements visible to all signed-in users; pending/rejected only to owner/admin (others get 404). Timetable events are owner-only.
@@ -235,7 +241,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 | Method | Path | Access | Purpose |
 |---|---|---|---|
 | GET | `/health` | public | `{"status":"ok"}` |
-| POST | `/auth/register` | public, rate-limited | Create student, returns token + user (201) |
+| POST | `/auth/register` | public, rate-limited | Create student, or admin when `admin_code` matches `ADMIN_SIGNUP_CODE` (403 invalid code); returns token + user (201) |
 | POST | `/auth/login` | public, rate-limited | JSON email/password login → token + user |
 | POST | `/auth/token` | public, rate-limited | OAuth2 form login for `/docs` Authorize |
 | GET | `/auth/me` | user | Current profile |
@@ -327,7 +333,7 @@ Shell adapts at ≥800px: `NavigationRail` on wide screens, bottom `NavigationBa
 
 | Screen | Capabilities |
 |---|---|
-| Login (`login_screen.dart`) | Sign in / register toggle; responsive full-bleed brand photo background with dark gradient and frosted translucent glass auth card; looping feature-highlight marquee (Timetable, Notes library, Announcements) + feature marks; high-contrast navy/slate/blue text and focus colors; email validation; show/hide password; Remember me; Forgot password help dialog; Terms/Privacy/Support info dialogs; admins sign in via the normal form and get the Admin tab from the router/tab logic |
+| Login (`login_screen.dart`) | Sign in / register toggle; registration shows optional **Admin access code** field (blank = student, matching server code = admin); responsive full-bleed brand photo background with dark gradient and frosted translucent glass auth card; looping feature-highlight marquee (Timetable, Notes library, Announcements) + feature marks; high-contrast navy/slate/blue text and focus colors; email validation; show/hide password; Remember me; Forgot password help dialog; Terms/Privacy/Support info dialogs; admins sign in via the normal form and get the Admin tab from the router/tab logic |
 | Timetable (`timetable_screen.dart`, `event_dialog.dart`) | Week navigation (Mon–Sun), Today, per-day add, event cards with colour bar/location/time/repeat marker, edit/delete with confirm, colour picker, weekly repeat day chips, validation end > start |
 | Notes (`notes_screen.dart`) | Tabs Browse / My uploads; search title/course/description + course filter; upload dialog (file picker with extensions whitelist, title auto-fill from filename, course, description); moderation status + rejection reason on own uploads; edit own pending uploads (prefilled title/course/description dialog, file unchanged); open via signed URL; delete own (or any as admin) |
 | Announcements (`announcements_screen.dart`) | Tabs All / My posts; create dialog (title, optional course default "All Courses", priority segmented, content); edit own pending posts in the same prefilled dialog; delete own/admin; priority + moderation chips; rejection reason |
@@ -394,18 +400,18 @@ flutter build web --release
 
 ## 8. Test Coverage Summary
 
-### Backend — 50 tests
-- `test_auth.py`: register/token/role, duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, suspended account lockout (old token 401, login/OAuth 403, wrong password 401, reactivation restores access), profile update, change password, CLI password reset, login/token shared rate limit (429 + Retry-After), registration rate limit.
+### Backend — 51 tests
+- `test_auth.py`: register/token/role, admin signup code (disabled/wrong code 403, valid code creates working admin, blank code still student), duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, suspended account lockout (old token 401, login/OAuth 403, wrong password 401, reactivation restores access), profile update, change password, CLI password reset, login/token shared rate limit (429 + Retry-After), registration rate limit.
 - `test_timetable.py`: create/list/get, privacy between users, validation (end after start, recurrence, colour), partial update, delete.
 - `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, valid magic-byte uploads, bad/mismatched content (415) and cleanup of rejected temp files, oversize/empty, filename path tricks, owner edit pending note (partial/full, null description clears, course uppercasing, 403/404/409/422 rules), delete permissions, pagination envelope + boundary validation (422), orphan upload cleanup with grace period.
 - `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, author edit pending announcement (partial/full, validation, 403/404/409 rules), announcement pagination, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management (role changes), admin suspend/delete lifecycle (403 non-admin, 409 self, 404 missing, suspension 401 on routes + download links, reactivation, deletion of notes/files/announcements/reports/events, moderator reference `SET NULL`), user pagination, health.
 
-### Frontend — 23 tests (`test/widget_test.dart`)
+### Frontend — 25 tests (`test/widget_test.dart`)
 - Models: weekly recurrence occurrence, one-off event, report status API names.
-- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info, PATCH updates for notes and announcements, admin user status PATCH + user DELETE.
+- ApiClient: FastAPI validation error formatting, registration sends trimmed `admin_code` only when provided, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info, PATCH updates for notes and announcements, admin user status PATCH + user DELETE.
 - AuthState: remember false/true token persistence.
 - Widgets: `AsyncList` loads the next page on demand with **Load more**; pending-note edit dialog from My uploads and pending-announcement edit dialog from My posts (prefill, save, non-pending items have no Edit action); admin Users tab suspend + delete flows with confirmation and reload.
-- App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, bundled brand asset + real feature highlights (no placeholder names), admin sign-in from the login form, phone-sized login layout without overflow, admin sees Admin tab.
+- App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, bundled brand asset + real feature highlights (no placeholder names), registration with admin access code lands as admin, admin sign-in from the login form, phone-sized login layout without overflow, admin sees Admin tab.
 
 ---
 
@@ -422,7 +428,7 @@ flutter build web --release
 
 ## 10. Environment Notes (dev machine)
 
-- Python venv at `backend/.venv` (Python 3.12); pytest 50 passed in latest run.
+- Python venv at `backend/.venv` (Python 3.12); pytest 51 passed in latest run. Local ignored `backend/.env` now includes a randomly generated `ADMIN_SIGNUP_CODE` for development — never commit or share it.
 - Flutter 3.50.3 stable; running `flutter analyze` may trigger implicit `pub get` and auto-exclude build/platform dirs in `analysis_options.yaml`.
 - `.vscode/settings.json` sets `cmake.sourceDirectory` to `frontend/windows`.
 - MySQL 8 service is expected on localhost:3306 with DB `acadlink_db`; not required for backend tests.
@@ -433,6 +439,7 @@ flutter build web --release
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | **Admin signup code:** optional `ADMIN_SIGNUP_CODE` env secret checked on `POST /api/auth/register` (`admin_code`, constant-time compare; wrong/disabled 403, blank remains student), documented in `.env.example` and generated into local `.env`; Flutter registration shows optional Admin access code field with `ApiClient.register`/`AuthState.register` passing it only when non-blank. Backend 50 → 51 tests, frontend 23 → 25 tests. CLI `create-admin` and in-app promotion remain. |
 | 2026-12-21 | **Admin suspend/delete users:** added `users.is_active` (migration `9f2c1a7b4d8e`, applied locally), `PATCH /api/admin/users/{id}/status` + `DELETE /api/admin/users/{id}` (self-guards 409, missing 404); suspended users lose existing tokens/download links (401) and get 403 on login/OAuth; deletion removes notes/files, announcements, reports, timetable events and clears moderation references. Flutter Users tab gets Suspended chip + row menu (role, suspend/reactivate, delete) with confirmations. Backend 47 → 50 tests, frontend 21 → 23 tests. Admin password reset remains CLI `set-password`. |
 | 2026-12-21 | **Edit own pending notes/announcements:** `PATCH /api/notes/{id}` (uploader) and `PATCH /api/announcements/{id}` (author) for `pending` items only (403 non-owner, 404 hidden, 409 moderated, 422 validation); Flutter edit actions + prefilled dialogs in My uploads / My posts; smoke coverage; backend 45 → 47 tests, frontend 18 → 21 tests. Repos now live as `Roymak237/acadlink-backend` and `Roymak237/acadlink-frontend`. |
 | 2026-12-21 | **Step 3 done (backend hardening):** auth login/register sliding-window rate limiting (429 + Retry-After), upload magic-byte/OOXML content validation (415 + temp cleanup), orphan-upload sweep (startup/periodic lifespan + `cli cleanup-uploads`, grace period), and page/page_size pagination envelopes across notes/announcements/admin users with frontend `PageResult` + **Load more**; backend 39 → 45 tests, frontend 16 → 18 tests. |

@@ -63,6 +63,7 @@ Create the tables, then create the first admin (it prompts for a password):
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | 60 | Login rate-limit window |
 | `REGISTER_RATE_LIMIT_ATTEMPTS` | 10 | Registrations allowed per client IP per window |
 | `REGISTER_RATE_LIMIT_WINDOW_SECONDS` | 60 | Registration rate-limit window |
+| `ADMIN_SIGNUP_CODE` | unset/blank | Optional secret: entering it as `admin_code` during registration creates an admin. Leave blank to allow student signups only. Compare is constant-time; never commit or log it. |
 
 ## Pagination
 
@@ -76,7 +77,7 @@ Paginated endpoints: `GET /api/notes`, `/api/notes/mine`, `/api/notes/admin/queu
 
 ## How it works
 
-- **Roles:** self-registration always creates a `student`. Admins are made with the CLI, or by another admin in the app.
+- **Roles:** self-registration creates a `student` by default. If `ADMIN_SIGNUP_CODE` is set in `.env`, entering it in the optional **Admin access code** field (JSON `admin_code`) creates an `admin` account; a wrong code returns `403 Invalid admin access code`, and when the setting is blank any supplied code is rejected. The server compares with `hmac.compare_digest`, and existing registration rate limiting applies. Admins can also be made with the CLI or promoted by another admin in the app. Generate a code with `python -c "import secrets; print(secrets.token_urlsafe(24))"`.
 - **Moderation:** notes and announcements from students start as `pending` and are only visible to everyone once an admin approves them. Posts by admins are approved straight away.
 - **Editing pending items:** the uploader can edit a pending note (`PATCH /api/notes/{id}`: `title`, `course`, optional `description`) and the author can edit a pending announcement (`PATCH /api/announcements/{id}`: `title`, `course`, `content`, `priority`). Both are partial updates and return `409` once the item has been moderated; non-owners get `403`/`404`. Note files can't be replaced in place.
 - **Downloads:** the app asks for a short-lived (5 min) signed link, so files can open in a browser without exposing the login token.

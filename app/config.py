@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     register_rate_limit_attempts: int = 10
     register_rate_limit_window_seconds: int = 60
 
+    # Optional secret code that lets a new registration start as an admin.
+    # Blank/unset disables admin signup (the default).
+    admin_signup_code: str | None = None
+
     @property
     def upload_path(self) -> Path:
         path = Path(self.upload_dir)

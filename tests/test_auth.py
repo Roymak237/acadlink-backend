@@ -20,6 +20,43 @@ def test_register_returns_token_and_student_role(client):
     assert me.json()["email"] == "new@uni.edu"
 
 
+def test_admin_signup_code_creates_admin(client, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "admin_signup_code", None)
+    base = {"email": "newadmin@uni.edu", "name": "New Admin", "password": "longenough"}
+    disabled = client.post("/api/auth/register", json={**base, "admin_code": "anything"})
+    assert disabled.status_code == 403
+    assert disabled.json()["detail"] == "Invalid admin access code"
+
+    monkeypatch.setattr(settings, "admin_signup_code", "campus-admin-code")
+    wrong = client.post("/api/auth/register", json={**base, "admin_code": "letmein"})
+    assert wrong.status_code == 403
+    assert wrong.json()["detail"] == "Invalid admin access code"
+
+    created = client.post(
+        "/api/auth/register",
+        json={**base, "email": "Ada@Uni.edu", "name": " Ada Lovelace ", "admin_code": "  campus-admin-code  "},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["user"]["email"] == "ada@uni.edu"
+    assert body["user"]["name"] == "Ada Lovelace"
+    assert body["user"]["role"] == "admin"
+    assert body["user"]["is_active"] is True
+    admin_headers = {"Authorization": f"Bearer {body['access_token']}"}
+    assert client.get("/api/admin/users", headers=admin_headers).status_code == 200
+
+    # A blank code still means a regular student signup.
+    normal = client.post(
+        "/api/auth/register",
+        json={"email": "student2@uni.edu", "name": "Normal", "password": "longenough", "admin_code": "   "},
+    )
+    assert normal.status_code == 201
+    assert normal.json()["user"]["role"] == "student"
+
+
 def test_register_duplicate_email_is_case_insensitive(client, student):
     res = client.post(
         "/api/auth/register",

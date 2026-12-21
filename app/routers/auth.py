@@ -1,3 +1,4 @@
+from hmac import compare_digest
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -5,6 +6,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from app.config import get_settings
 from app.deps import CurrentUser, DbSession
 from app.models import Role, User
 from app.ratelimit import enforce_login_rate_limit, enforce_register_rate_limit
@@ -32,6 +34,15 @@ def _authenticate(db: DbSession, email: str, password: str) -> User:
     return user
 
 
+def _role_for_registration(admin_code: str | None) -> Role:
+    if not admin_code:
+        return Role.student
+    expected = get_settings().admin_signup_code or ""
+    if not expected or not compare_digest(admin_code.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid admin access code")
+    return Role.admin
+
+
 @router.post(
     "/register",
     response_model=TokenOut,
@@ -39,11 +50,12 @@ def _authenticate(db: DbSession, email: str, password: str) -> User:
     dependencies=[Depends(enforce_register_rate_limit)],
 )
 def register(body: RegisterIn, db: DbSession) -> TokenOut:
+    role = _role_for_registration(body.admin_code)
     if db.scalar(select(User.id).where(User.email == body.email)) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
 
-    # New accounts are always students. Admins are created with the CLI.
-    user = User(email=body.email, name=body.name, password_hash=hash_password(body.password), role=Role.student)
+    # Without a matching ADMIN_SIGNUP_CODE, new accounts are always students.
+    user = User(email=body.email, name=body.name, password_hash=hash_password(body.password), role=role)
     db.add(user)
     try:
         db.commit()

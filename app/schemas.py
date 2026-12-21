@@ -88,6 +88,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     name: _text(120)
     password: str = Field(min_length=8)
+    admin_code: _optional_text(256) = None
 
     @field_validator("password")
     @classmethod
