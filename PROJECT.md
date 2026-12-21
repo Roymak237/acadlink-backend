@@ -1,6 +1,6 @@
 # AcadLink — Full Project Document
 
-> Living document. Last updated: 2026-12-18.
+> Living document. Last updated: 2026-12-21.
 > Use this as the single source of truth for the project; update it whenever a step in the [Roadmap](#12-roadmap--backlog) is completed.
 
 ---
@@ -23,13 +23,35 @@ The repository contains two applications:
 | Check | Status |
 |---|---|
 | Backend tests (`pytest`) | ✅ 39 passed |
-| Frontend tests (`flutter test`) | ✅ 13 passed |
+| Frontend tests (`flutter test`) | ✅ 16 passed |
 | `flutter analyze` | ✅ 0 errors/warnings, 13 info lints (`material.dart` SDK deprecation notice) |
 | `flutter build web --release` | ✅ builds to `frontend/build/web` |
+| Android debug build (`flutter build apk --debug`) | ✅ built, installed, and launched on TECNO KM5 (Android 15 / API 35) |
 | Databases | MySQL schema via Alembic revision `6713e6d625cb` (initial schema) |
 | Git repository | ✅ initialized in root (`main` branch), baseline commit `03f220b`, root `.gitignore` |
 
-### Completed in this cycle (2026-12-18)
+### Completed in this cycle (2026-12-18 – 2026-12-21)
+
+**Login glass redesign & health alias (2026-12-21)**
+- Backend: added `GET /health` as an alias of `GET /api/health` (both return `{"status": "ok"}`) and extended `test_health`; verified the running local server now answers both routes with 200.
+- Login screen (`frontend/lib/screens/login_screen.dart`): changed from an opaque two-column/mobile-block layout to a full-bleed `assets/login_brand.webp` background with a dark readability gradient, a frosted translucent glass auth card (`BackdropFilter` + 82%-opaque white fill), and high-contrast colored typography/inputs (deep navy headings, slate body text, blue accents/icons/focus rings, blue primary button, red error text). Mobile now scrolls over the same background with the glass card, marquee, and feature marks.
+- Widget test now also asserts the translucent `BackdropFilter` glass panel is present.
+- Physical-phone API reachability: Android requests now try `http://127.0.0.1:8000` first (works after `adb reverse tcp:8000 tcp:8000`, verified set on the TECNO phone) and fall back to the emulator host alias `http://10.0.2.2:8000` when localhost is refused; `API_BASE_URL` overrides still win. `ApiClient` now retries across those candidate hosts on transport errors (`TimeoutException` / `ClientException`), including note uploads. Added a unit test covering the fallback (15 → 16 tests).
+
+**Android build compatibility (2026-12-21)**
+- Migrated the Android Gradle setup for AGP 9: AGP `9.1.1 → 9.3.1`, Kotlin Gradle Plugin `2.2.20 → 2.4.20`, Gradle wrapper `8.13 → 9.5.0`. Set `android.builtInKotlin=false` and `android.newDsl=false` in `android/gradle.properties` for plugin compatibility, and moved the app's Kotlin JVM target to the `kotlin { compilerOptions { jvmTarget = JVM_17 } }` DSL (removed obsolete `kotlinOptions`).
+- Ran `flutter pub upgrade` to resolve AGP 9-compatible plugins: `shared_preferences_android 2.4.23 → 2.5.5`, `url_launcher_android 6.3.30 → 6.3.35`, `shared_preferences_foundation 2.5.7 → 2.6.2`, `http 1.6.0 → 1.7.0`, `provider 6.1.5+1 → 6.1.6`, etc.
+- Upgraded `file_picker 8.3.7 → 13.6.3` (federated `android_file_picker` plugin) because the old release still compiled against android-34 and applied the legacy `kotlin-android` plugin. Updated the notes upload picker to the 13.x API (`FilePicker.pickFile(...)` + `PlatformFile.readAsBytes()`). Removed `flutter_plugin_android_lifecycle` as a direct transitive plugin dependency.
+- Verified `flutter build apk --debug` succeeds, installed the APK on the TECNO KM5 (`144131559A012460`), and confirmed `MainActivity` launches with no Flutter errors. Re-ran `flutter analyze` (13 pre-existing info lints), `flutter test` (15 passed), and `flutter build web --release`.
+- Preserved the concurrent `flutter_launcher_icons` config change in `frontend/pubspec.yaml` (`ios: false`, web/windows icon generation enabled).
+
+**Step 2 — Login/brand polish**
+- Bundled the brand photo locally as `frontend/assets/login_brand.webp` (51.5 KB, downloaded from the former CloudFront URL) and declared it in `pubspec.yaml`; `login_screen.dart` now uses `AssetImage('assets/login_brand.webp')` for the desktop panel and both mobile header/footer bands. No network request, no `onError` fallback needed; verified the asset is emitted in `build/web`.
+- Replaced the fake testimonial marquee (`Maya Chen / Northbridge`, etc.) and fake "Trusted across campus" companies with real AcadLink feature highlights: three marquee cards (**Timetable**, **Notes library**, **Announcements**) and a row of feature marks (**Timetable**, **Course notes**, **Announcements**, **Reports**) under "Everything in one place". Internals renamed `_FeatureMarquee`, `_FeatureCard`, `_FeatureMarks`.
+- Made the feature-marks heading `Flexible` with ellipsis so it can't overflow on narrow viewports/test fonts (this fixed an 8.8px overflow caught by the phone test).
+- Removed the dead hidden `_asAdmin` flag and admin-login check from `LoginScreen`; admins now sign in through the normal form and reach the Admin tab via the existing role-based router/tab. Added a widget test for admin login through the form.
+- Kept the Terms / Privacy / Support info dialogs (no external policy pages exist yet); they contain real descriptions of how AcadLink handles content and data.
+- Added a widget test asserting the bundled brand asset loads and that placeholder names are gone.
 
 **Step 1 — Repository hygiene & secrets**
 - Added root `.gitignore` (ignores `.vs/`, `.vscode/`, env files except `.env.example`, logs, `backend/uploads/`, `.venv`, caches, `frontend/android/build/`, and the unrelated root leftovers).
@@ -128,6 +150,7 @@ Acadlink/
 │  ├─ test/widget_test.dart        model, ApiClient, auth, login, reports, admin tests
 │  ├─ web/, android/, windows/     platform shells (web title/manifest = AcadLink)
 │  ├─ assets/icon.png              launcher icon source
+│  ├─ assets/login_brand.webp      bundled login brand photo (keyhole light)
 │  ├─ pubspec.yaml, analysis_options.yaml, README.md
 ├─ zentrade-faq.html               unrelated leftover file (not part of AcadLink)
 ├─ firebase-debug.log              empty leftover file
@@ -265,7 +288,7 @@ Shell adapts at ≥800px: `NavigationRail` on wide screens, bottom `NavigationBa
 
 | Screen | Capabilities |
 |---|---|
-| Login (`login_screen.dart`) | Sign in / register toggle; responsive brand panel (desktop ≥740px split, mobile stacked) with looping testimonial marquee; email validation; show/hide password; Remember me; Forgot password help dialog; Terms/Privacy/Support dialogs; admin-check on admin login? (there's an `_asAdmin` flag not currently exposed in UI) |
+| Login (`login_screen.dart`) | Sign in / register toggle; responsive full-bleed brand photo background with dark gradient and frosted translucent glass auth card; looping feature-highlight marquee (Timetable, Notes library, Announcements) + feature marks; high-contrast navy/slate/blue text and focus colors; email validation; show/hide password; Remember me; Forgot password help dialog; Terms/Privacy/Support info dialogs; admins sign in via the normal form and get the Admin tab from the router/tab logic |
 | Timetable (`timetable_screen.dart`, `event_dialog.dart`) | Week navigation (Mon–Sun), Today, per-day add, event cards with colour bar/location/time/repeat marker, edit/delete with confirm, colour picker, weekly repeat day chips, validation end > start |
 | Notes (`notes_screen.dart`) | Tabs Browse / My uploads; search title/course/description + course filter; upload dialog (file picker with extensions whitelist, title auto-fill from filename, course, description); moderation status + rejection reason on own uploads; open via signed URL; delete own (or any as admin) |
 | Announcements (`announcements_screen.dart`) | Tabs All / My posts; create dialog (title, optional course default "All Courses", priority segmented, content); delete own/admin; priority + moderation chips; rejection reason |
@@ -276,9 +299,11 @@ Shell adapts at ≥800px: `NavigationRail` on wide screens, bottom `NavigationBa
 ### 6.4 App configuration notes
 
 - Theme: Material 3, seed `#3B82F6`, light + dark, `OutlineInputBorder` inputs.
-- Login brand image is a remote CloudFront URL (`_brandImage` constant) — decorative, errors ignored via `onError`. Works offline by showing dark background.
+- Login brand image is bundled at `assets/login_brand.webp` and referenced through `const _brandImage = AssetImage('assets/login_brand.webp')`; declared in `pubspec.yaml` `flutter.assets`. Works offline with no network dependency.
 - Android manifest: `INTERNET` permission; `<queries>` allow `VIEW` of http/https for `url_launcher`. Debug builds allow plain http; release needs HTTPS.
-- Launcher icon configured via `flutter_launcher_icons` using `assets/icon.png` (Android `launcher_icon`, iOS true).
+- Android Gradle: AGP `9.3.1`, Kotlin plugin `2.4.20`, Gradle `9.5.0`, Java/Kotlin target 17, `android.builtInKotlin=false` and `android.newDsl=false` in `android/gradle.properties`. Flutter's Gradle plugin auto-applies the Kotlin Android plugin where a module omits it.
+- Physical Android device API URL: Android defaults to trying `http://127.0.0.1:8000` first (works on USB phone/emulator after `adb reverse tcp:8000 tcp:8000`), then falls back to `http://10.0.2.2:8000` (emulator). For Wi-Fi LAN use, bind the backend with `--host 0.0.0.0` (plus firewall rule) and pass `--dart-define=API_BASE_URL=http://192.168.1.153:8000`.
+- Launcher icon configured via `flutter_launcher_icons` using `assets/icon.png` (Android `launcher_icon`; web/windows icon generation enabled; iOS disabled).
 
 ---
 
@@ -297,7 +322,7 @@ Copy-Item .env.example .env          # then edit DATABASE_URL and JWT_SECRET
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-Health: `http://localhost:8000/api/health` · Docs: `http://localhost:8000/docs`
+Health: `http://localhost:8000/api/health` (also available at `/health`) · Docs: `http://localhost:8000/docs`
 
 ### Frontend
 
@@ -336,11 +361,11 @@ flutter build web --release
 - `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, bad file types/oversize/empty, filename path tricks, delete permissions.
 - `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management, health.
 
-### Frontend — 13 tests (`test/widget_test.dart`)
+### Frontend — 16 tests (`test/widget_test.dart`)
 - Models: weekly recurrence occurrence, one-off event, report status API names.
-- ApiClient: FastAPI validation error formatting, bearer token + 401 callback.
+- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback.
 - AuthState: remember false/true token persistence.
-- App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, phone-sized login layout without overflow, admin sees Admin tab.
+- App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, bundled brand asset + real feature highlights (no placeholder names), admin sign-in from the login form, phone-sized login layout without overflow, admin sees Admin tab.
 
 ---
 
@@ -368,6 +393,10 @@ flutter build web --release
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | **Phone account creation fix:** Android API base now tries `127.0.0.1:8000` (`adb reverse tcp:8000 tcp:8000`) and falls back to `10.0.2.2:8000`; `ApiClient` retries transport failures across candidates (including multipart uploads); added fallback test (16 passing). |
+| 2026-12-21 | **Login glass redesign & health alias:** added `/health` alias (tested both `/api/health` and `/health`); rebuilt login over full-bleed brand background with translucent frosted glass card and high-contrast navy/slate/blue palette, widget test asserts glass panel. |
+| 2026-12-21 | **Android build fixed:** migrated Gradle to AGP 9.3.1 / Gradle 9.5.0 / Kotlin 2.4.20 with `builtInKotlin`/`newDsl` disabled for plugin compatibility, upgraded plugins (`shared_preferences_android 2.5.5`, `url_launcher_android 6.3.35`, `file_picker 13.6.3`), migrated notes upload to `FilePicker.pickFile()` + `readAsBytes()`, verified debug APK build/install/launch on TECNO KM5 and web build; docs tests unchanged (15 passed). |
+| 2026-12-18 | **Step 2 done:** bundled brand photo as `assets/login_brand.webp` (no remote CloudFront dependency), replaced fake testimonials/trust marks with real AcadLink feature highlights, removed hidden `_asAdmin` login flag, kept footer info dialogs, added feature/asset + admin-login widget tests (13 → 15 passing). |
 | 2026-12-18 | **Step 1 done:** added root `.gitignore`, initialized git (`main`) with baseline commit `03f220b` (109 files), audited secrets (no leaks outside ignored `backend/.env`; DB password still owner-rotatable), kept unrelated leftovers on disk but ignored, confirmed uploaded PDF matches a real `notes` row. |
 | 2026-12-18 | Initial full-project audit and fixes: login overflow/responsive fixes, remember-me wiring, test repairs (6+1 → 13 passing), backend download-token guard, My Reports tab, admin queue status filters, CLI `set-password`, login placeholder cleanup, AsyncList `setState` Future bug fix, web title/manifest branding, new tests. Created `PROJECT.md`. |
 
@@ -383,11 +412,11 @@ Work through these step by step; tick items and update the changelog as each com
 - [x] Added root `.gitignore` and initialized git (`main`, baseline commit `03f220b`); also ignored `frontend/android/build/` which slipped past the nested gitignore.
 - [x] Confirmed `backend/.env` is untracked and `backend/.env.example` is the tracked, documented template.
 
-### Step 2 — Login/brand polish
-- [ ] Replace remote CloudFront brand image with a bundled `assets/` image (remove network dependency).
-- [ ] Replace obviously placeholder social proof (testimonial names/companies "Northbridge, Lantern, Velum…") with real AcadLink feature highlights or remove.
-- [ ] Remove or expose the hidden `_asAdmin` login flag; decide whether admin login needs special handling.
-- [ ] Decide whether to keep footer info dialogs or link to real policy pages.
+### Step 2 — Login/brand polish ✅ (2026-12-18)
+- [x] Replaced the remote CloudFront brand image with bundled `assets/login_brand.webp` (`AssetImage`, declared in `pubspec.yaml`, verified in the web build).
+- [x] Replaced the fake testimonials ("Maya Chen / Northbridge", etc.) and fake "Trusted across campus" marks with real AcadLink feature cards/marks (Timetable, Notes library / Course notes, Announcements, Reports).
+- [x] Removed the hidden `_asAdmin` login flag and admin-access check; admin login uses the normal form and role-based routing/tab visibility (covered by a new widget test).
+- [x] Kept the Terms / Privacy / Support info dialogs (real in-app explanations; no external policy pages exist yet).
 
 ### Step 3 — Backend hardening
 - [ ] Add login/register rate limiting (or document deployment-level throttling).

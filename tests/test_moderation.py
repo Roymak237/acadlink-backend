@@ -101,3 +101,4 @@ def test_admin_user_management(client, student, admin):
 
 def test_health(client):
     assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/health").json() == {"status": "ok"}

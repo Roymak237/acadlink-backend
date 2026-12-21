@@ -33,6 +33,7 @@ def create_app() -> FastAPI:
         app.include_router(router, prefix="/api")
 
     @app.get("/api/health", tags=["health"])
+    @app.get("/health", tags=["health"], include_in_schema=False)
     def health() -> dict:
         return {"status": "ok"}
 
