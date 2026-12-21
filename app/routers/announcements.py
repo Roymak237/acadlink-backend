@@ -8,7 +8,7 @@ from app import moderation
 from app.deps import AdminUser, CurrentUser, DbSession
 from app.models import Announcement, ModerationStatus, Priority, Role, User
 from app.pagination import PageQuery, page_out, paginate
-from app.schemas import AnnouncementIn, AnnouncementOut, PageOut, RejectIn
+from app.schemas import AnnouncementIn, AnnouncementOut, AnnouncementUpdate, PageOut, RejectIn
 
 router = APIRouter(prefix="/announcements", tags=["announcements"])
 
@@ -74,6 +74,33 @@ def create_announcement(body: AnnouncementIn, user: CurrentUser, db: DbSession) 
 @router.get("/{announcement_id}", response_model=AnnouncementOut)
 def get_announcement(announcement_id: int, user: CurrentUser, db: DbSession) -> Announcement:
     return _get_visible(db, announcement_id, user)
+
+
+@router.patch("/{announcement_id}", response_model=AnnouncementOut)
+def update_announcement(
+    announcement_id: int,
+    body: AnnouncementUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> Announcement:
+    """Edit your own announcement while it is still pending moderation."""
+    item = _get_visible(db, announcement_id, user)
+    if item.author_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only edit your own announcements")
+    if item.status != ModerationStatus.pending:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only pending announcements can be edited")
+
+    changes = body.model_dump(exclude_unset=True)
+    cleared = sorted(
+        name for name in ("title", "course", "content", "priority")
+        if name in changes and changes[name] is None
+    )
+    if cleared:
+        raise HTTPException(422, f"These fields can't be null: {', '.join(cleared)}")
+    for name, value in changes.items():
+        setattr(item, name, value)
+    db.commit()
+    return _get(db, announcement_id)
 
 
 @router.delete("/{announcement_id}", status_code=status.HTTP_204_NO_CONTENT)

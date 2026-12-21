@@ -75,6 +75,12 @@ def main() -> int:
         "upload note",
     )
     assert note["status"] == "pending" and note["course"] == "CS101", note
+    edited = check(
+        api.patch(f"/notes/{note['id']}", headers=student_h, json={"title": "Smoke notes (edited)"}),
+        200,
+        "edit pending note",
+    )
+    assert edited["title"] == "Smoke notes (edited)" and edited["status"] == "pending", edited
     queue = check(api.get("/notes/admin/queue", headers=admin_h), 200, "note queue")["items"]
     assert any(n["id"] == note["id"] for n in queue)
     check(api.post(f"/notes/{note['id']}/approve", headers=admin_h), 200, "approve note")
@@ -92,6 +98,12 @@ def main() -> int:
         201,
         "create announcement",
     )
+    edited_ann = check(
+        api.patch(f"/announcements/{ann['id']}", headers=student_h, json={"content": "Hello (edited)"}),
+        200,
+        "edit pending announcement",
+    )
+    assert edited_ann["content"] == "Hello (edited)" and edited_ann["status"] == "pending", edited_ann
     check(api.post(f"/announcements/{ann['id']}/reject", headers=admin_h, json={"reason": "test"}), 200, "reject announcement")
 
     report = check(

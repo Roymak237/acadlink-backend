@@ -212,6 +212,14 @@ class DownloadLinkOut(BaseModel):
     expires_in_seconds: int
 
 
+class NoteUpdate(BaseModel):
+    """Partial metadata edit while a note is pending moderation."""
+
+    title: _text(200) | None = None
+    course: _text(50) | None = None
+    description: _optional_text(2000) = None
+
+
 # ---------- Announcements ----------
 
 
@@ -220,6 +228,15 @@ class AnnouncementIn(BaseModel):
     course: _text(100) = "All Courses"
     content: _text(10000)
     priority: Priority = Priority.medium
+
+
+class AnnouncementUpdate(BaseModel):
+    """Partial edit while an announcement is pending moderation."""
+
+    title: _text(200) | None = None
+    course: _text(100) | None = None
+    content: _text(10000) | None = None
+    priority: Priority | None = None
 
 
 class AnnouncementOut(ORMModel):

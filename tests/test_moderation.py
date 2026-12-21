@@ -48,6 +48,42 @@ def test_announcement_validation_and_delete(client, student, other_student, admi
     assert client.delete(f"{ANN}/{published}", headers=admin.headers).status_code == 204
 
 
+def test_author_can_edit_pending_announcement(client, student, other_student, admin):
+    created = client.post(ANN, json=ANNOUNCEMENT, headers=student.headers).json()
+    res = client.patch(
+        f"{ANN}/{created['id']}",
+        json={"title": "Updated title", "course": "CS202", "content": "Updated body", "priority": "low"},
+        headers=student.headers,
+    )
+    assert res.status_code == 200
+    edited = res.json()
+    assert edited["title"] == "Updated title"
+    assert edited["course"] == "CS202"
+    assert edited["content"] == "Updated body"
+    assert edited["priority"] == "low"
+    assert edited["status"] == "pending"
+    assert edited["author_name"] == "student"
+
+    partial = client.patch(f"{ANN}/{created['id']}", json={"title": "Only title"}, headers=student.headers).json()
+    assert partial["title"] == "Only title"
+    assert partial["course"] == "CS202" and partial["content"] == "Updated body" and partial["priority"] == "low"
+
+    # Pending posts stay hidden from others; even admins can't rewrite them.
+    assert client.patch(f"{ANN}/{created['id']}", json={"title": "Hack"}, headers=other_student.headers).status_code == 404
+    assert client.patch(f"{ANN}/{created['id']}", json={"title": "Hack"}, headers=admin.headers).status_code == 403
+    for bad in ({"title": None}, {"course": None}, {"content": " "}, {"priority": None}, {"priority": "urgent"}):
+        assert client.patch(f"{ANN}/{created['id']}", json=bad, headers=student.headers).status_code == 422
+
+    # Once moderated, the announcement is no longer editable.
+    client.post(f"{ANN}/{created['id']}/approve", headers=admin.headers)
+    assert client.patch(f"{ANN}/{created['id']}", json={"title": "Late"}, headers=student.headers).status_code == 409
+    rejected = client.post(ANN, json=ANNOUNCEMENT, headers=student.headers).json()
+    client.post(f"{ANN}/{rejected['id']}/reject", json={"reason": "No"}, headers=admin.headers)
+    assert client.patch(f"{ANN}/{rejected['id']}", json={"title": "Late"}, headers=student.headers).status_code == 409
+    published = client.post(ANN, json=ANNOUNCEMENT, headers=admin.headers).json()
+    assert client.patch(f"{ANN}/{published['id']}", json={"title": "Edit"}, headers=admin.headers).status_code == 409
+
+
 def test_reports_flow(client, student, admin):
     report = client.post(
         REP,

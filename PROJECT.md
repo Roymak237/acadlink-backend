@@ -22,15 +22,21 @@ The repository contains two applications:
 
 | Check | Status |
 |---|---|
-| Backend tests (`pytest`) | ✅ 45 passed |
-| Frontend tests (`flutter test`) | ✅ 18 passed |
+| Backend tests (`pytest`) | ✅ 47 passed |
+| Frontend tests (`flutter test`) | ✅ 21 passed |
 | `flutter analyze` | ✅ 0 errors/warnings, 13 info lints (`material.dart` SDK deprecation notice) |
 | `flutter build web --release` | ✅ builds to `frontend/build/web` |
 | Android debug build (`flutter build apk --debug`) | ✅ built, installed, and launched on TECNO KM5 (Android 15 / API 35) |
 | Databases | MySQL schema via Alembic revision `6713e6d625cb` (initial schema) |
-| Git repository | ✅ initialized in root (`main` branch), baseline commit `03f220b`, root `.gitignore` |
+| Git repositories | ✅ split into two public repos (`main`): `Roymak237/acadlink-backend` (`backend/`) and `Roymak237/acadlink-frontend` (`frontend/`); root folder is no longer a git repo |
 
 ### Completed in this cycle (2026-12-18 – 2026-12-21)
+
+**Edit own pending notes/announcements (2026-12-21)**
+- **Backend:** added `PATCH /api/notes/{id}` (owner only) and `PATCH /api/announcements/{id}` (author only) with partial-update schemas `NoteUpdate` / `AnnouncementUpdate`. Only items still `pending` can be edited (`409` after approval/rejection or for admin auto-approved posts); non-owners get `404` when the item is hidden or `403` if visible (e.g. an admin editing someone else's pending note). Notes accept `title`, `course` (normalized uppercase) and `description` (`null` clears it); announcements accept `title`, `course`, `content`, `priority`. Missing fields are kept, required fields can't be `null`/blank/invalid (`422`). File replacement is deliberately out of scope for notes — delete and re-upload instead. No schema change/migration.
+- **Frontend:** `ApiClient.updateNote` / `updateAnnouncement`; **My uploads** and **My posts** show an **Edit** action only on `pending` items. Notes open a prefilled dialog (title, course, optional description; file name/size shown read-only), announcements reuse the create dialog in edit mode (title, course, priority, content). Saving refreshes the list and confirms the item stays pending. Added API and widget tests (notes/articles prefill + save, non-pending items have no edit action); smoke test covers both edits.
+- **Tests:** backend 45 → 47 passed; frontend 18 → 21 passed. Added this feature after the monorepo split; `PROJECT.md` is mirrored in both repos.
+- **Repositories split:** the original monorepo was replayed into two public GitHub repos preserving commit history, and both were pushed and synced (`backend` → `Roymak237/acadlink-backend`, `frontend` → `Roymak237/acadlink-frontend`); root `PROJECT.md` is kept as the local master copy and mirrored into both repos.
 
 **Step 3 — Backend hardening (2026-12-21)**
 - **Auth rate limiting:** added `app/ratelimit.py` with a thread-safe process-local sliding-window limiter stored on `app.state`. `POST /api/auth/login` and `/api/auth/token` share a per-IP login bucket (default 10 attempts / 60s); `/api/auth/register` has its own bucket (default 10 / 60s). Exceeded limits return `429` with a `Retry-After` header. Configurable via `AUTH_RATE_LIMIT_ENABLED`, `LOGIN_RATE_LIMIT_*`, `REGISTER_RATE_LIMIT_*`; tests reset the limiter per test. For multi-worker/host deployments the README documents adding reverse-proxy throttling and forwarded client IPs.
@@ -207,6 +213,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 - Failed login for unknown email runs a dummy bcrypt check (timing equalizer).
 - Access routes require `Authorization: Bearer <token>`; `type` claim must be `access` (or `download` for file links).
 - Visibility: approved notes/announcements visible to all signed-in users; pending/rejected only to owner/admin (others get 404). Timetable events are owner-only.
+- Editing: `PATCH /notes/{id}` (uploader) and `PATCH /announcements/{id}` (author) only work while the item is `pending`; after approval/rejection (or admin auto-approval) they return `409`. Other users get `404` for hidden pending items and `403` for visible non-owned items (e.g. an admin touching someone else's pending item). Required fields reject `null`/blank values with `422`; notes can't replace their file in place.
 - Notes upload: extension whitelist `.pdf .doc .docx .ppt .pptx .xls .xlsx .txt .md .png .jpg .jpeg`; server assigns canonical MIME + extension; streamed to disk in 1 MB chunks, rejected > `MAX_UPLOAD_MB` or empty; display filename sanitized; magic-byte/structure validation (PDF, OLE2 Office, OOXML ZIP folder + content types, PNG, JPEG, text NUL check) rejects mismatches with `415` and deletes the temp file. PDF/PNG/JPEG/TXT served inline, everything else as attachment, with `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
 - Rate limits: `/auth/login` and `/auth/token` share a per-IP sliding window (default 10/60s); `/auth/register` has its own (10/60s); exceeded requests get `429` + `Retry-After`. Process-local; use reverse-proxy throttling for multi-worker deployments and enable trusted forwarded headers behind a proxy.
 - Upload hygiene: files unreferenced by `notes.stored_name` are swept at startup + every `UPLOAD_CLEANUP_INTERVAL_MINUTES` (or via CLI); files younger than `UPLOAD_ORPHAN_GRACE_MINUTES` are kept to avoid racing in-flight uploads.
@@ -234,6 +241,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 | GET | `/notes/mine` | user | Own uploads incl. pending/rejected (paginated) |
 | POST | `/notes` | user | Multipart upload (`file`, `title`, `course`, `description?`); admin auto-approved (201) |
 | GET | `/notes/{id}` | visible | Note detail |
+| PATCH | `/notes/{id}` | owner | Edit metadata (`title`, `course`, `description?`) while pending; `409` if moderated, `403` non-owner |
 | DELETE | `/notes/{id}` | owner/admin | Delete row + file (204) |
 | POST | `/notes/{id}/download-link` | visible | Short-lived signed URL |
 | GET | `/notes/{id}/file?token=...` | download token | Stream file with safe headers |
@@ -244,6 +252,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 | GET | `/announcements/mine` | user | Own announcements (paginated) |
 | POST | `/announcements` | user | Create (admin auto-approved) (201) |
 | GET | `/announcements/{id}` | visible | Detail |
+| PATCH | `/announcements/{id}` | author | Edit (`title`, `course`, `content`, `priority`) while pending; `409` if moderated, `403` non-author |
 | DELETE | `/announcements/{id}` | author/admin | Delete (204) |
 | GET | `/announcements/admin/queue?status=` | admin | Queue by status (paginated) |
 | POST | `/announcements/{id}/approve` | admin | Approve |
@@ -309,8 +318,8 @@ Shell adapts at ≥800px: `NavigationRail` on wide screens, bottom `NavigationBa
 |---|---|
 | Login (`login_screen.dart`) | Sign in / register toggle; responsive full-bleed brand photo background with dark gradient and frosted translucent glass auth card; looping feature-highlight marquee (Timetable, Notes library, Announcements) + feature marks; high-contrast navy/slate/blue text and focus colors; email validation; show/hide password; Remember me; Forgot password help dialog; Terms/Privacy/Support info dialogs; admins sign in via the normal form and get the Admin tab from the router/tab logic |
 | Timetable (`timetable_screen.dart`, `event_dialog.dart`) | Week navigation (Mon–Sun), Today, per-day add, event cards with colour bar/location/time/repeat marker, edit/delete with confirm, colour picker, weekly repeat day chips, validation end > start |
-| Notes (`notes_screen.dart`) | Tabs Browse / My uploads; search title/course/description + course filter; upload dialog (file picker with extensions whitelist, title auto-fill from filename, course, description); moderation status + rejection reason on own uploads; open via signed URL; delete own (or any as admin) |
-| Announcements (`announcements_screen.dart`) | Tabs All / My posts; create dialog (title, optional course default "All Courses", priority segmented, content); delete own/admin; priority + moderation chips; rejection reason |
+| Notes (`notes_screen.dart`) | Tabs Browse / My uploads; search title/course/description + course filter; upload dialog (file picker with extensions whitelist, title auto-fill from filename, course, description); moderation status + rejection reason on own uploads; edit own pending uploads (prefilled title/course/description dialog, file unchanged); open via signed URL; delete own (or any as admin) |
+| Announcements (`announcements_screen.dart`) | Tabs All / My posts; create dialog (title, optional course default "All Courses", priority segmented, content); edit own pending posts in the same prefilled dialog; delete own/admin; priority + moderation chips; rejection reason |
 | Report (`report_screen.dart`) | Tabs Submit / My reports; type dropdown, optional user involved, priority, content; history cards with status, admin note, updated time |
 | Profile (`profile_screen.dart`) | Gradient profile card (initials, role, member since); edit name; change password (current + new, show/hide, 8+ chars); sign out |
 | Admin (`admin_screen.dart`) | 5 tabs: Overview (dashboard header, stat cards tap-to-tab, recent activity, refresh); Notes queue (Pending/Approved/Rejected chips, open file, approve, reject with reason); Announcements queue (same filters/actions); Reports (All/Under review/Resolved/Escalated chips, escalate/resolve with note); Users (search, make/remove admin with confirm, self marked "You") |
@@ -374,17 +383,17 @@ flutter build web --release
 
 ## 8. Test Coverage Summary
 
-### Backend — 45 tests
+### Backend — 47 tests
 - `test_auth.py`: register/token/role, duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, profile update, change password, CLI password reset, login/token shared rate limit (429 + Retry-After), registration rate limit.
 - `test_timetable.py`: create/list/get, privacy between users, validation (end after start, recurrence, colour), partial update, delete.
-- `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, valid magic-byte uploads, bad/mismatched content (415) and cleanup of rejected temp files, oversize/empty, filename path tricks, delete permissions, pagination envelope + boundary validation (422), orphan upload cleanup with grace period.
-- `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, announcement pagination, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management, user pagination, health.
+- `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, valid magic-byte uploads, bad/mismatched content (415) and cleanup of rejected temp files, oversize/empty, filename path tricks, owner edit pending note (partial/full, null description clears, course uppercasing, 403/404/409/422 rules), delete permissions, pagination envelope + boundary validation (422), orphan upload cleanup with grace period.
+- `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, author edit pending announcement (partial/full, validation, 403/404/409 rules), announcement pagination, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management, user pagination, health.
 
-### Frontend — 18 tests (`test/widget_test.dart`)
+### Frontend — 21 tests (`test/widget_test.dart`)
 - Models: weekly recurrence occurrence, one-off event, report status API names.
-- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info.
+- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info, PATCH updates for notes and announcements.
 - AuthState: remember false/true token persistence.
-- Widgets: `AsyncList` loads the next page on demand with **Load more**.
+- Widgets: `AsyncList` loads the next page on demand with **Load more**; pending-note edit dialog from My uploads and pending-announcement edit dialog from My posts (prefill, save, non-pending items have no Edit action).
 - App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, bundled brand asset + real feature highlights (no placeholder names), admin sign-in from the login form, phone-sized login layout without overflow, admin sees Admin tab.
 
 ---
@@ -402,7 +411,7 @@ flutter build web --release
 
 ## 10. Environment Notes (dev machine)
 
-- Python venv at `backend/.venv` (Python 3.12); pytest 45 passed in latest run.
+- Python venv at `backend/.venv` (Python 3.12); pytest 47 passed in latest run.
 - Flutter 3.50.3 stable; running `flutter analyze` may trigger implicit `pub get` and auto-exclude build/platform dirs in `analysis_options.yaml`.
 - `.vscode/settings.json` sets `cmake.sourceDirectory` to `frontend/windows`.
 - MySQL 8 service is expected on localhost:3306 with DB `acadlink_db`; not required for backend tests.
@@ -413,6 +422,7 @@ flutter build web --release
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | **Edit own pending notes/announcements:** `PATCH /api/notes/{id}` (uploader) and `PATCH /api/announcements/{id}` (author) for `pending` items only (403 non-owner, 404 hidden, 409 moderated, 422 validation); Flutter edit actions + prefilled dialogs in My uploads / My posts; smoke coverage; backend 45 → 47 tests, frontend 18 → 21 tests. Repos now live as `Roymak237/acadlink-backend` and `Roymak237/acadlink-frontend`. |
 | 2026-12-21 | **Step 3 done (backend hardening):** auth login/register sliding-window rate limiting (429 + Retry-After), upload magic-byte/OOXML content validation (415 + temp cleanup), orphan-upload sweep (startup/periodic lifespan + `cli cleanup-uploads`, grace period), and page/page_size pagination envelopes across notes/announcements/admin users with frontend `PageResult` + **Load more**; backend 39 → 45 tests, frontend 16 → 18 tests. |
 | 2026-12-21 | **Phone account creation fix:** Android API base now tries `127.0.0.1:8000` (`adb reverse tcp:8000 tcp:8000`) and falls back to `10.0.2.2:8000`; `ApiClient` retries transport failures across candidates (including multipart uploads); added fallback test (16 passing). |
 | 2026-12-21 | **Login glass redesign & health alias:** added `/health` alias (tested both `/api/health` and `/health`); rebuilt login over full-bleed brand background with translucent frosted glass card and high-contrast navy/slate/blue palette, widget test asserts glass panel. |
@@ -439,12 +449,12 @@ Work through these step by step; tick items and update the changelog as each com
 - [x] Removed the hidden `_asAdmin` login flag and admin-access check; admin login uses the normal form and role-based routing/tab visibility (covered by a new widget test).
 - [x] Kept the Terms / Privacy / Support info dialogs (real in-app explanations; no external policy pages exist yet).
 
-### Step 3 — Backend hardening ✅ core (2026-12-21)
+### Step 3 — Backend hardening ✅ (2026-12-21)
 - [x] Add login/register rate limiting (or document deployment-level throttling).
 - [x] Orphan upload cleanup: delete files when uploader is deleted, or add periodic sweep of `uploads/` against `notes.stored_name`.
 - [x] Consider content sniffing/magic-byte checks in addition to extension whitelist.
 - [x] Add pagination to note/announcement/admin user lists if data grows.
-- [ ] Optional: allow users to edit their own pending notes/announcements.
+- [x] Optional: allow users to edit their own pending notes/announcements. (2026-12-21)
 
 ### Step 4 — Feature completeness
 - [ ] Admin: delete or suspend users; optionally reset password from admin UI (secure flow).

@@ -78,6 +78,7 @@ Paginated endpoints: `GET /api/notes`, `/api/notes/mine`, `/api/notes/admin/queu
 
 - **Roles:** self-registration always creates a `student`. Admins are made with the CLI, or by another admin in the app.
 - **Moderation:** notes and announcements from students start as `pending` and are only visible to everyone once an admin approves them. Posts by admins are approved straight away.
+- **Editing pending items:** the uploader can edit a pending note (`PATCH /api/notes/{id}`: `title`, `course`, optional `description`) and the author can edit a pending announcement (`PATCH /api/announcements/{id}`: `title`, `course`, `content`, `priority`). Both are partial updates and return `409` once the item has been moderated; non-owners get `403`/`404`. Note files can't be replaced in place.
 - **Downloads:** the app asks for a short-lived (5 min) signed link, so files can open in a browser without exposing the login token.
 - **Uploads:** extension whitelist plus content sniffing (PDF `%PDF-`, OLE `.doc/.ppt/.xls`, ZIP-based OOXML checked for `[Content_Types].xml` + `word/`/`ppt/`/`xl/`, PNG/JPEG signatures, text checked for NUL bytes). Mismatched content is rejected with 415 and the temporary file is deleted.
 - **Orphan uploads:** a background sweep (at startup, then every `UPLOAD_CLEANUP_INTERVAL_MINUTES`) removes files in `UPLOAD_DIR` that no `notes.stored_name` references, skipping files younger than `UPLOAD_ORPHAN_GRACE_MINUTES`. Manual sweep: `python -m app.cli cleanup-uploads --grace-minutes 0`.

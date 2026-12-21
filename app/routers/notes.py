@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.deps import AdminUser, CurrentUser, DbSession
 from app.models import ModerationStatus, Note, Role, User
 from app.pagination import PageQuery, page_out, paginate
-from app.schemas import DownloadLinkOut, NoteOut, PageOut, RejectIn
+from app.schemas import DownloadLinkOut, NoteOut, NoteUpdate, PageOut, RejectIn
 from app.security import create_download_token, decode_token
 from app.uploads import UploadValidationError, validate_upload_content
 
@@ -184,6 +184,27 @@ async def upload_note(
 @router.get("/{note_id}", response_model=NoteOut)
 def get_note(note_id: int, user: CurrentUser, db: DbSession) -> Note:
     return _get_visible_note(db, note_id, user)
+
+
+@router.patch("/{note_id}", response_model=NoteOut)
+def update_note(note_id: int, body: NoteUpdate, user: CurrentUser, db: DbSession) -> Note:
+    """Edit metadata of your own note while it is still pending moderation."""
+    note = _get_visible_note(db, note_id, user)
+    if note.uploader_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only edit your own notes")
+    if note.status != ModerationStatus.pending:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only pending notes can be edited")
+
+    changes = body.model_dump(exclude_unset=True)
+    cleared = sorted(name for name in ("title", "course") if name in changes and changes[name] is None)
+    if cleared:
+        raise HTTPException(422, f"These fields can't be null: {', '.join(cleared)}")
+    if "course" in changes:
+        changes["course"] = changes["course"].upper()
+    for name, value in changes.items():
+        setattr(note, name, value)
+    db.commit()
+    return _get_note(db, note_id)
 
 
 @router.delete("/{note_id}", status_code=status.HTTP_204_NO_CONTENT)

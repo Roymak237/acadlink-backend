@@ -227,6 +227,49 @@ def test_path_tricks_in_filename_are_neutralised(client, admin):
     assert stored[0] != "notes.pdf" and stored[0].endswith(".pdf")
 
 
+def test_owner_can_edit_pending_note(client, student, other_student, admin):
+    note = upload(client, student, title="Draft title", course="cs101").json()
+    res = client.patch(
+        f"{URL}/{note['id']}",
+        json={"title": "  Final title  ", "course": " cs202 ", "description": "  Updated notes  "},
+        headers=student.headers,
+    )
+    assert res.status_code == 200
+    edited = res.json()
+    assert edited["title"] == "Final title"
+    assert edited["course"] == "CS202"
+    assert edited["description"] == "Updated notes"
+    assert edited["status"] == "pending"
+    assert edited["file_name"] == "notes.pdf"
+    assert edited["file_size"] == len(PDF)
+
+    # Partial updates keep other fields; an explicit null clears description.
+    partial = client.patch(f"{URL}/{note['id']}", json={"title": "Renamed"}, headers=student.headers).json()
+    assert partial["title"] == "Renamed"
+    assert partial["course"] == "CS202" and partial["description"] == "Updated notes"
+    cleared = client.patch(f"{URL}/{note['id']}", json={"description": None}, headers=student.headers).json()
+    assert cleared["description"] is None
+
+    # Other users (even admins) can't edit it; pending notes stay hidden.
+    assert client.patch(f"{URL}/{note['id']}", json={"title": "Hack"}, headers=other_student.headers).status_code == 404
+    assert client.patch(f"{URL}/{note['id']}", json={"title": "Hack"}, headers=admin.headers).status_code == 403
+
+    # Required fields can't be null or blank.
+    assert client.patch(f"{URL}/{note['id']}", json={"title": None}, headers=student.headers).status_code == 422
+    assert client.patch(f"{URL}/{note['id']}", json={"course": "  "}, headers=student.headers).status_code == 422
+    assert client.patch(f"{URL}/{note['id']}", json={"course": None}, headers=student.headers).status_code == 422
+
+    # Approved, rejected and admin-auto-approved notes are not editable.
+    approved = upload(client, student, title="Approved draft").json()
+    client.post(f"{URL}/{approved['id']}/approve", headers=admin.headers)
+    assert client.patch(f"{URL}/{approved['id']}", json={"title": "Late edit"}, headers=student.headers).status_code == 409
+    rejected = upload(client, student, title="Rejected draft").json()
+    client.post(f"{URL}/{rejected['id']}/reject", json={"reason": "Off-topic"}, headers=admin.headers)
+    assert client.patch(f"{URL}/{rejected['id']}", json={"title": "Late edit"}, headers=student.headers).status_code == 409
+    published = upload(client, admin).json()
+    assert client.patch(f"{URL}/{published['id']}", json={"title": "Edit"}, headers=admin.headers).status_code == 409
+
+
 def test_delete(client, student, other_student, admin):
     own = upload(client, student).json()["id"]
     approved = upload(client, admin).json()["id"]
