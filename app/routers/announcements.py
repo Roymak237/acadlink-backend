@@ -7,7 +7,8 @@ from sqlalchemy.orm import joinedload
 from app import moderation
 from app.deps import AdminUser, CurrentUser, DbSession
 from app.models import Announcement, ModerationStatus, Priority, Role, User
-from app.schemas import AnnouncementIn, AnnouncementOut, RejectIn
+from app.pagination import PageQuery, page_out, paginate
+from app.schemas import AnnouncementIn, AnnouncementOut, PageOut, RejectIn
 
 router = APIRouter(prefix="/announcements", tags=["announcements"])
 
@@ -30,30 +31,34 @@ def _get_visible(db: DbSession, announcement_id: int, user: User) -> Announcemen
     return item
 
 
-@router.get("", response_model=list[AnnouncementOut])
+@router.get("", response_model=PageOut[AnnouncementOut])
 def list_announcements(
     user: CurrentUser,
     db: DbSession,
+    page: PageQuery,
     priority: Priority | None = None,
     course: Annotated[str | None, Query(max_length=100)] = None,
-) -> list[Announcement]:
-    """Approved announcements, newest first."""
+) -> PageOut[AnnouncementOut]:
+    """Approved announcements, newest first, paginated with page/page_size."""
     stmt = _query().where(Announcement.status == ModerationStatus.approved)
     if priority:
         stmt = stmt.where(Announcement.priority == priority)
     if course:
         stmt = stmt.where(Announcement.course == course.strip())
-    return list(db.scalars(stmt.order_by(Announcement.created_at.desc(), Announcement.id.desc())))
+    stmt = stmt.order_by(Announcement.created_at.desc(), Announcement.id.desc())
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
-@router.get("/mine", response_model=list[AnnouncementOut])
-def my_announcements(user: CurrentUser, db: DbSession) -> list[Announcement]:
+@router.get("/mine", response_model=PageOut[AnnouncementOut])
+def my_announcements(user: CurrentUser, db: DbSession, page: PageQuery) -> PageOut[AnnouncementOut]:
     stmt = (
         _query()
         .where(Announcement.author_id == user.id)
         .order_by(Announcement.created_at.desc(), Announcement.id.desc())
     )
-    return list(db.scalars(stmt))
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
 @router.post("", response_model=AnnouncementOut, status_code=status.HTTP_201_CREATED)
@@ -84,18 +89,20 @@ def delete_announcement(announcement_id: int, user: CurrentUser, db: DbSession) 
 # ---------- Admin moderation ----------
 
 
-@router.get("/admin/queue", response_model=list[AnnouncementOut], tags=["admin"])
+@router.get("/admin/queue", response_model=PageOut[AnnouncementOut], tags=["admin"])
 def moderation_queue(
     admin: AdminUser,
     db: DbSession,
+    page: PageQuery,
     status_filter: Annotated[ModerationStatus, Query(alias="status")] = ModerationStatus.pending,
-) -> list[Announcement]:
+) -> PageOut[AnnouncementOut]:
     stmt = (
         _query()
         .where(Announcement.status == status_filter)
         .order_by(Announcement.created_at.asc(), Announcement.id.asc())
     )
-    return list(db.scalars(stmt))
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
 @router.post("/{announcement_id}/approve", response_model=AnnouncementOut, tags=["admin"])

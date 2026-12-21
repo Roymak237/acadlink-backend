@@ -5,7 +5,8 @@ from sqlalchemy import func, or_, select
 
 from app.deps import AdminUser, DbSession
 from app.models import Announcement, ModerationStatus, Note, Report, ReportStatus, Role, User
-from app.schemas import ActivityItem, RoleUpdateIn, StatsOut, UserOut
+from app.pagination import PageQuery, page_out, paginate
+from app.schemas import ActivityItem, PageOut, RoleUpdateIn, StatsOut, UserOut
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -46,17 +47,20 @@ def stats(admin: AdminUser, db: DbSession) -> StatsOut:
     )
 
 
-@router.get("/users", response_model=list[UserOut])
+@router.get("/users", response_model=PageOut[UserOut])
 def list_users(
     admin: AdminUser,
     db: DbSession,
+    page: PageQuery,
     q: Annotated[str | None, Query(max_length=100)] = None,
-) -> list[User]:
+) -> PageOut[UserOut]:
     stmt = select(User)
     if q and q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(User.email.ilike(like), User.name.ilike(like)))
-    return list(db.scalars(stmt.order_by(User.created_at.desc(), User.id.desc()).limit(200)))
+    stmt = stmt.order_by(User.created_at.desc(), User.id.desc())
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
 @router.patch("/users/{user_id}/role", response_model=UserOut)

@@ -75,7 +75,7 @@ def main() -> int:
         "upload note",
     )
     assert note["status"] == "pending" and note["course"] == "CS101", note
-    queue = check(api.get("/notes/admin/queue", headers=admin_h), 200, "note queue")
+    queue = check(api.get("/notes/admin/queue", headers=admin_h), 200, "note queue")["items"]
     assert any(n["id"] == note["id"] for n in queue)
     check(api.post(f"/notes/{note['id']}/approve", headers=admin_h), 200, "approve note")
     link = check(api.post(f"/notes/{note['id']}/download-link", headers=student_h), 200, "download link")

@@ -10,33 +10,33 @@ def test_student_announcement_needs_approval(client, student, other_student, adm
     assert created["course"] == "All Courses"
     assert created["author_name"] == "student"
 
-    assert client.get(ANN, headers=other_student.headers).json() == []
+    assert client.get(ANN, headers=other_student.headers).json()["items"] == []
     assert client.get(f"{ANN}/{created['id']}", headers=other_student.headers).status_code == 404
-    assert [a["id"] for a in client.get(f"{ANN}/mine", headers=student.headers).json()] == [created["id"]]
+    assert [a["id"] for a in client.get(f"{ANN}/mine", headers=student.headers).json()["items"]] == [created["id"]]
 
     assert client.get(f"{ANN}/admin/queue", headers=student.headers).status_code == 403
-    assert [a["id"] for a in client.get(f"{ANN}/admin/queue", headers=admin.headers).json()] == [created["id"]]
+    assert [a["id"] for a in client.get(f"{ANN}/admin/queue", headers=admin.headers).json()["items"]] == [created["id"]]
 
     client.post(f"{ANN}/{created['id']}/approve", headers=admin.headers)
-    assert [a["id"] for a in client.get(ANN, headers=other_student.headers).json()] == [created["id"]]
+    assert [a["id"] for a in client.get(ANN, headers=other_student.headers).json()["items"]] == [created["id"]]
 
 
 def test_admin_announcement_is_published_immediately(client, admin, student):
     created = client.post(ANN, json=ANNOUNCEMENT, headers=admin.headers).json()
     assert created["status"] == "approved"
-    assert len(client.get(ANN, headers=student.headers).json()) == 1
+    assert len(client.get(ANN, headers=student.headers).json()["items"]) == 1
 
 
 def test_announcement_filters_and_reject(client, admin, student):
     client.post(ANN, json=ANNOUNCEMENT, headers=admin.headers)
     low = client.post(ANN, json={**ANNOUNCEMENT, "priority": "low", "course": "CS101"}, headers=admin.headers).json()
 
-    assert [a["id"] for a in client.get(ANN, params={"priority": "low"}, headers=student.headers).json()] == [low["id"]]
-    assert [a["id"] for a in client.get(ANN, params={"course": "CS101"}, headers=student.headers).json()] == [low["id"]]
+    assert [a["id"] for a in client.get(ANN, params={"priority": "low"}, headers=student.headers).json()["items"]] == [low["id"]]
+    assert [a["id"] for a in client.get(ANN, params={"course": "CS101"}, headers=student.headers).json()["items"]] == [low["id"]]
 
     rejected = client.post(f"{ANN}/{low['id']}/reject", json={"reason": "Duplicate"}, headers=admin.headers).json()
     assert rejected["status"] == "rejected"
-    assert len(client.get(ANN, headers=student.headers).json()) == 1
+    assert len(client.get(ANN, headers=student.headers).json()["items"]) == 1
 
 
 def test_announcement_validation_and_delete(client, student, other_student, admin):
@@ -74,7 +74,7 @@ def test_reports_flow(client, student, admin):
 
 
 def test_admin_stats(client, student, admin):
-    client.post("/api/notes", data={"title": "N", "course": "C"}, files={"file": ("a.pdf", b"%PDF")}, headers=student.headers)
+    client.post("/api/notes", data={"title": "N", "course": "C"}, files={"file": ("a.pdf", b"%PDF-1.4")}, headers=student.headers)
     client.post(ANN, json=ANNOUNCEMENT, headers=student.headers)
     client.post(REP, json={"type": "Spam", "content": "x"}, headers=student.headers)
 
@@ -88,7 +88,7 @@ def test_admin_stats(client, student, admin):
 
 
 def test_admin_user_management(client, student, admin):
-    users = client.get("/api/admin/users", params={"q": "stud"}, headers=admin.headers).json()
+    users = client.get("/api/admin/users", params={"q": "stud"}, headers=admin.headers).json()["items"]
     assert [u["id"] for u in users] == [student.id]
 
     promoted = client.patch(f"/api/admin/users/{student.id}/role", json={"role": "admin"}, headers=admin.headers)
@@ -97,6 +97,35 @@ def test_admin_user_management(client, student, admin):
     demote_self = client.patch(f"/api/admin/users/{admin.id}/role", json={"role": "student"}, headers=admin.headers)
     assert demote_self.status_code == 409
     assert client.patch("/api/admin/users/9999/role", json={"role": "admin"}, headers=admin.headers).status_code == 404
+
+
+def test_announcement_and_user_pagination(client, student, admin):
+    ids = [
+        client.post(ANN, json={**ANNOUNCEMENT, "title": f"Post {i}"}, headers=admin.headers).json()["id"]
+        for i in range(5)
+    ]
+    page = client.get(ANN, params={"page": 2, "page_size": 2}, headers=student.headers).json()
+    assert page["total"] == 5 and page["pages"] == 3
+    assert [a["id"] for a in page["items"]] == [ids[-3], ids[-4]]
+
+    mine = client.get(f"{ANN}/mine", params={"page_size": 2}, headers=admin.headers).json()
+    assert mine["total"] == 5 and len(mine["items"]) == 2
+
+    queue = client.get(
+        f"{ANN}/admin/queue",
+        params={"status": "approved", "page": 3, "page_size": 2},
+        headers=admin.headers,
+    ).json()
+    assert queue["total"] == 5 and len(queue["items"]) == 1
+
+    first_users = client.get("/api/admin/users", params={"page_size": 1, "page": 1}, headers=admin.headers).json()
+    second_users = client.get("/api/admin/users", params={"page_size": 1, "page": 2}, headers=admin.headers).json()
+    assert first_users["total"] == 2 and first_users["pages"] == 2
+    assert len(first_users["items"]) == len(second_users["items"]) == 1
+    assert first_users["items"][0]["id"] != second_users["items"][0]["id"]
+
+    assert client.get(ANN, params={"page": 0}, headers=student.headers).status_code == 422
+    assert client.get("/api/admin/users", params={"page_size": 101}, headers=admin.headers).status_code == 422
 
 
 def test_health(client):

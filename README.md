@@ -56,12 +56,32 @@ Create the tables, then create the first admin (it prompts for a password):
 | `CORS_ORIGINS` | — | Comma-separated extra origins. Any `localhost` port is always allowed. |
 | `UPLOAD_DIR` | `uploads` | Where note files are stored |
 | `MAX_UPLOAD_MB` | 20 | Largest allowed upload |
+| `UPLOAD_ORPHAN_GRACE_MINUTES` | 60 | Skip unreferenced files younger than this during cleanup (protects in-flight uploads) |
+| `UPLOAD_CLEANUP_INTERVAL_MINUTES` | 60 | Background orphan sweep interval; set `0` to disable the in-process sweep (CLI still works) |
+| `AUTH_RATE_LIMIT_ENABLED` | `true` | Toggle login/register throttling |
+| `LOGIN_RATE_LIMIT_ATTEMPTS` | 10 | Login attempts allowed per client IP per window (`/auth/login` + `/auth/token`) |
+| `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | 60 | Login rate-limit window |
+| `REGISTER_RATE_LIMIT_ATTEMPTS` | 10 | Registrations allowed per client IP per window |
+| `REGISTER_RATE_LIMIT_WINDOW_SECONDS` | 60 | Registration rate-limit window |
+
+## Pagination
+
+List endpoints accept `page` (default 1, minimum 1) and `page_size` (default 20, range 1–100) and return:
+
+```json
+{"items": [], "total": 0, "page": 1, "page_size": 20, "pages": 0}
+```
+
+Paginated endpoints: `GET /api/notes`, `/api/notes/mine`, `/api/notes/admin/queue`, `/api/announcements`, `/api/announcements/mine`, `/api/announcements/admin/queue`, and `/api/admin/users`.
 
 ## How it works
 
 - **Roles:** self-registration always creates a `student`. Admins are made with the CLI, or by another admin in the app.
 - **Moderation:** notes and announcements from students start as `pending` and are only visible to everyone once an admin approves them. Posts by admins are approved straight away.
 - **Downloads:** the app asks for a short-lived (5 min) signed link, so files can open in a browser without exposing the login token.
+- **Uploads:** extension whitelist plus content sniffing (PDF `%PDF-`, OLE `.doc/.ppt/.xls`, ZIP-based OOXML checked for `[Content_Types].xml` + `word/`/`ppt/`/`xl/`, PNG/JPEG signatures, text checked for NUL bytes). Mismatched content is rejected with 415 and the temporary file is deleted.
+- **Orphan uploads:** a background sweep (at startup, then every `UPLOAD_CLEANUP_INTERVAL_MINUTES`) removes files in `UPLOAD_DIR` that no `notes.stored_name` references, skipping files younger than `UPLOAD_ORPHAN_GRACE_MINUTES`. Manual sweep: `python -m app.cli cleanup-uploads --grace-minutes 0`.
+- **Rate limiting:** login (`/api/auth/login`, `/api/auth/token`) and registration are throttled per client IP with a process-local sliding window and return `429` + `Retry-After` when exceeded. State is in-memory, so for multiple Uvicorn workers/hosts also add throttling at the reverse proxy (e.g. nginx `limit_req`) and, when behind a trusted proxy, run Uvicorn with forwarded headers enabled so `request.client.host` is the real client IP.
 - **Times:** stored as UTC and returned with a trailing `Z`.
 - **Old Prisma tables:** the `User`, `TimetableEvent`, ... tables from the old Next.js app are still in `acadlink_db`. Alembic ignores them; drop them by hand once you no longer need that data.
 
@@ -70,5 +90,6 @@ Create the tables, then create the first admin (it prompts for a password):
 ```powershell
 .\.venv\Scripts\python.exe -m app.cli set-role --email someone@uni.edu --role admin
 .\.venv\Scripts\python.exe -m app.cli set-password --email someone@uni.edu   # forgot password: prompts for a new one
+.\.venv\Scripts\python.exe -m app.cli cleanup-uploads                        # remove unreferenced files in UPLOAD_DIR
 .\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "describe change"   # after editing models.py
 ```

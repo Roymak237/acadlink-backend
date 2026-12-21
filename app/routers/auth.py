@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.deps import CurrentUser, DbSession
 from app.models import Role, User
+from app.ratelimit import enforce_login_rate_limit, enforce_register_rate_limit
 from app.schemas import ChangePasswordIn, LoginIn, ProfileUpdateIn, RegisterIn, TokenOut, UserOut
 from app.security import create_access_token, hash_password, verify_password, verify_password_dummy
 
@@ -29,7 +30,12 @@ def _authenticate(db: DbSession, email: str, password: str) -> User:
     return user
 
 
-@router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_register_rate_limit)],
+)
 def register(body: RegisterIn, db: DbSession) -> TokenOut:
     if db.scalar(select(User.id).where(User.email == body.email)) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
@@ -46,13 +52,18 @@ def register(body: RegisterIn, db: DbSession) -> TokenOut:
     return TokenOut(access_token=create_access_token(user.id), user=UserOut.model_validate(user))
 
 
-@router.post("/login", response_model=TokenOut)
+@router.post("/login", response_model=TokenOut, dependencies=[Depends(enforce_login_rate_limit)])
 def login(body: LoginIn, db: DbSession) -> TokenOut:
     user = _authenticate(db, body.email, body.password)
     return TokenOut(access_token=create_access_token(user.id), user=UserOut.model_validate(user))
 
 
-@router.post("/token", include_in_schema=True, summary="OAuth2 form login (used by the /docs Authorize button)")
+@router.post(
+    "/token",
+    include_in_schema=True,
+    summary="OAuth2 form login (used by the /docs Authorize button)",
+    dependencies=[Depends(enforce_login_rate_limit)],
+)
 def token(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbSession) -> dict:
     user = _authenticate(db, form.username, form.password)
     return {"access_token": create_access_token(user.id), "token_type": "bearer"}

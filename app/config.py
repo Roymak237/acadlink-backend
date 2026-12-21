@@ -26,6 +26,14 @@ class Settings(BaseSettings):
 
     upload_dir: str = "uploads"
     max_upload_mb: int = 20
+    upload_orphan_grace_minutes: int = 60
+    upload_cleanup_interval_minutes: int = 60
+
+    auth_rate_limit_enabled: bool = True
+    login_rate_limit_attempts: int = 10
+    login_rate_limit_window_seconds: int = 60
+    register_rate_limit_attempts: int = 10
+    register_rate_limit_window_seconds: int = 60
 
     @property
     def upload_path(self) -> Path:

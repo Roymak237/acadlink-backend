@@ -142,3 +142,40 @@ def test_cli_set_password(client, student):
     assert cli.set_password(" STUDENT@uni.edu ", "brandnewpass") == 0
     assert client.post("/api/auth/login", json={"email": student.email, "password": PASSWORD}).status_code == 401
     assert client.post("/api/auth/login", json={"email": student.email, "password": "brandnewpass"}).status_code == 200
+
+
+def test_login_rate_limit(client, student):
+    for _ in range(5):
+        res = client.post("/api/auth/login", json={"email": student.email, "password": "wrong-password"})
+        assert res.status_code == 401
+
+    blocked = client.post("/api/auth/login", json={"email": student.email, "password": PASSWORD})
+    assert blocked.status_code == 429
+    assert "Too many login attempts" in blocked.json()["detail"]
+    assert int(blocked.headers["Retry-After"]) >= 1
+    # The OAuth2 form endpoint shares the same login bucket.
+    assert client.post(
+        "/api/auth/token",
+        data={"username": student.email, "password": PASSWORD},
+    ).status_code == 429
+    # Registration is a separate bucket and still works.
+    assert client.post(
+        "/api/auth/register",
+        json={"email": "new@uni.edu", "name": "New", "password": "longenough"},
+    ).status_code == 201
+
+
+def test_register_rate_limit(client):
+    for i in range(5):
+        res = client.post(
+            "/api/auth/register",
+            json={"email": f"user{i}@uni.edu", "name": f"User {i}", "password": "longenough"},
+        )
+        assert res.status_code == 201
+    blocked = client.post(
+        "/api/auth/register",
+        json={"email": "overflow@uni.edu", "name": "Overflow", "password": "longenough"},
+    )
+    assert blocked.status_code == 429
+    assert "Too many registration attempts" in blocked.json()["detail"]
+    assert int(blocked.headers["Retry-After"]) >= 1

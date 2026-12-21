@@ -22,8 +22,8 @@ The repository contains two applications:
 
 | Check | Status |
 |---|---|
-| Backend tests (`pytest`) | ✅ 39 passed |
-| Frontend tests (`flutter test`) | ✅ 16 passed |
+| Backend tests (`pytest`) | ✅ 45 passed |
+| Frontend tests (`flutter test`) | ✅ 18 passed |
 | `flutter analyze` | ✅ 0 errors/warnings, 13 info lints (`material.dart` SDK deprecation notice) |
 | `flutter build web --release` | ✅ builds to `frontend/build/web` |
 | Android debug build (`flutter build apk --debug`) | ✅ built, installed, and launched on TECNO KM5 (Android 15 / API 35) |
@@ -31,6 +31,14 @@ The repository contains two applications:
 | Git repository | ✅ initialized in root (`main` branch), baseline commit `03f220b`, root `.gitignore` |
 
 ### Completed in this cycle (2026-12-18 – 2026-12-21)
+
+**Step 3 — Backend hardening (2026-12-21)**
+- **Auth rate limiting:** added `app/ratelimit.py` with a thread-safe process-local sliding-window limiter stored on `app.state`. `POST /api/auth/login` and `/api/auth/token` share a per-IP login bucket (default 10 attempts / 60s); `/api/auth/register` has its own bucket (default 10 / 60s). Exceeded limits return `429` with a `Retry-After` header. Configurable via `AUTH_RATE_LIMIT_ENABLED`, `LOGIN_RATE_LIMIT_*`, `REGISTER_RATE_LIMIT_*`; tests reset the limiter per test. For multi-worker/host deployments the README documents adding reverse-proxy throttling and forwarded client IPs.
+- **Magic-byte upload validation:** added `app/uploads.py::validate_upload_content`; after streaming to disk, notes are checked against real content: PDF `%PDF-`, legacy Office OLE2 signature (`.doc/.ppt/.xls`), OOXML ZIP with `[Content_Types].xml` + expected `word/`/`ppt/`/`xl/` folder (`.docx/.pptx/.xlsx`), PNG/JPEG signatures, and plain-text NUL-byte check (`.txt/.md`). Mismatches return `415` and delete the temporary file; valid sample types are covered by tests.
+- **Orphan upload cleanup:** added `cleanup_orphan_uploads()` which deletes files in `UPLOAD_DIR` not referenced by `notes.stored_name`, skipping files newer than `UPLOAD_ORPHAN_GRACE_MINUTES` (default 60) to protect in-flight uploads. Runs on startup and periodically via the FastAPI lifespan (`UPLOAD_CLEANUP_INTERVAL_MINUTES`, default 60; `0` disables the background task), plus a manual CLI command `python -m app.cli cleanup-uploads [--grace-minutes N]`. Covered by a test that keeps referenced/fresh files and removes an old orphan.
+- **Pagination:** added `app/pagination.py` + generic `PageOut[T]` schema (`items`, `total`, `page`, `page_size`, `pages`). List endpoints accept `page` (>=1) and `page_size` (1–100, default 20): notes browse/mine/admin queue, announcements browse/mine/admin queue, and admin users. Default page size is 20, max 100; invalid params return `422`. Response shape changes from a bare array to the page envelope (tests and frontend updated).
+- **Frontend pagination:** `ApiClient` now returns `PageResult<T>` for paginated endpoints (with tolerance for legacy list responses), and `AsyncList` lazily loads pages with a **Load more** button, loading/retry state, and pull-to-refresh. Notes, announcements, admin queues and admin users all use it; reports keep the simple list mode. Added API page-parsing and Load-more widget tests (16 → 18 tests). `flutter analyze` remains at the 13 pre-existing `material.dart` deprecation infos.
+- No database schema change/migration was required. Backend suite 39 → 45 tests.
 
 **Login glass redesign & health alias (2026-12-21)**
 - Backend: added `GET /health` as an alias of `GET /api/health` (both return `{"status": "ok"}`) and extended `test_health`; verified the running local server now answers both routes with 200.
@@ -174,6 +182,13 @@ Acadlink/
 | `CORS_ORIGIN_REGEX` | `https?://(localhost|127.0.0.1)(:\d+)?` | Any localhost port allowed by default |
 | `UPLOAD_DIR` | `uploads` | Relative paths resolve inside `backend/` |
 | `MAX_UPLOAD_MB` | `20` | Upload size limit |
+| `UPLOAD_ORPHAN_GRACE_MINUTES` | `60` | Unreferenced files younger than this are skipped by orphan cleanup |
+| `UPLOAD_CLEANUP_INTERVAL_MINUTES` | `60` | Startup + periodic orphan sweep interval; `0` disables the in-process sweep |
+| `AUTH_RATE_LIMIT_ENABLED` | `true` | Enable login/register throttling |
+| `LOGIN_RATE_LIMIT_ATTEMPTS` | `10` | Login attempts per client IP per window (login + token endpoints share this) |
+| `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Login window |
+| `REGISTER_RATE_LIMIT_ATTEMPTS` | `10` | Registrations per client IP per window |
+| `REGISTER_RATE_LIMIT_WINDOW_SECONDS` | `60` | Registration window |
 
 ### 5.2 Data Model
 
@@ -192,18 +207,21 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 - Failed login for unknown email runs a dummy bcrypt check (timing equalizer).
 - Access routes require `Authorization: Bearer <token>`; `type` claim must be `access` (or `download` for file links).
 - Visibility: approved notes/announcements visible to all signed-in users; pending/rejected only to owner/admin (others get 404). Timetable events are owner-only.
-- Notes upload: extension whitelist `.pdf .doc .docx .ppt .pptx .xls .xlsx .txt .md .png .jpg .jpeg`; server assigns canonical MIME + extension; streamed to disk in 1 MB chunks, rejected > `MAX_UPLOAD_MB` or empty; display filename sanitized. PDF/PNG/JPEG/TXT served inline, everything else as attachment, with `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
+- Notes upload: extension whitelist `.pdf .doc .docx .ppt .pptx .xls .xlsx .txt .md .png .jpg .jpeg`; server assigns canonical MIME + extension; streamed to disk in 1 MB chunks, rejected > `MAX_UPLOAD_MB` or empty; display filename sanitized; magic-byte/structure validation (PDF, OLE2 Office, OOXML ZIP folder + content types, PNG, JPEG, text NUL check) rejects mismatches with `415` and deletes the temp file. PDF/PNG/JPEG/TXT served inline, everything else as attachment, with `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
+- Rate limits: `/auth/login` and `/auth/token` share a per-IP sliding window (default 10/60s); `/auth/register` has its own (10/60s); exceeded requests get `429` + `Retry-After`. Process-local; use reverse-proxy throttling for multi-worker deployments and enable trusted forwarded headers behind a proxy.
+- Upload hygiene: files unreferenced by `notes.stored_name` are swept at startup + every `UPLOAD_CLEANUP_INTERVAL_MINUTES` (or via CLI); files younger than `UPLOAD_ORPHAN_GRACE_MINUTES` are kept to avoid racing in-flight uploads.
 - Reports: student can create and list own; only admins list all, resolve, escalate. Resolved reports can't change (409). Escalated can still be resolved.
-- Admin: cannot demote self (409); user list limited to 200 rows; search matches name/email.
+- Admin: cannot demote self (409); user list is paginated (default 20, max 100); search matches name/email.
+- Pagination: notes browse/mine/admin queue, announcements browse/mine/admin queue and admin users accept `page` (>=1) and `page_size` (1–100, default 20) and return `{"items": [...], "total": n, "page": p, "page_size": s, "pages": k}`; invalid params return `422`.
 
 ### 5.4 API Endpoints (base `/api`)
 
 | Method | Path | Access | Purpose |
 |---|---|---|---|
 | GET | `/health` | public | `{"status":"ok"}` |
-| POST | `/auth/register` | public | Create student, returns token + user (201) |
-| POST | `/auth/login` | public | JSON email/password login → token + user |
-| POST | `/auth/token` | public | OAuth2 form login for `/docs` Authorize |
+| POST | `/auth/register` | public, rate-limited | Create student, returns token + user (201) |
+| POST | `/auth/login` | public, rate-limited | JSON email/password login → token + user |
+| POST | `/auth/token` | public, rate-limited | OAuth2 form login for `/docs` Authorize |
 | GET | `/auth/me` | user | Current profile |
 | PATCH | `/auth/me` | user | Update name |
 | POST | `/auth/change-password` | user | Verify current password, set new (204) |
@@ -212,22 +230,22 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 | GET | `/timetable/events/{id}` | owner | Get event |
 | PATCH | `/timetable/events/{id}` | owner | Partial update; validates end > start, non-null required fields |
 | DELETE | `/timetable/events/{id}` | owner | Delete (204) |
-| GET | `/notes` | user | Approved notes; optional `q` (max 100), `course` |
-| GET | `/notes/mine` | user | Own uploads incl. pending/rejected |
+| GET | `/notes` | user | Approved notes (paginated); optional `q` (max 100), `course` |
+| GET | `/notes/mine` | user | Own uploads incl. pending/rejected (paginated) |
 | POST | `/notes` | user | Multipart upload (`file`, `title`, `course`, `description?`); admin auto-approved (201) |
 | GET | `/notes/{id}` | visible | Note detail |
 | DELETE | `/notes/{id}` | owner/admin | Delete row + file (204) |
 | POST | `/notes/{id}/download-link` | visible | Short-lived signed URL |
 | GET | `/notes/{id}/file?token=...` | download token | Stream file with safe headers |
-| GET | `/notes/admin/queue?status=` | admin | Queue by moderation status (default `pending`) |
+| GET | `/notes/admin/queue?status=` | admin | Queue by moderation status (default `pending`, paginated) |
 | POST | `/notes/{id}/approve` | admin | Approve note |
 | POST | `/notes/{id}/reject` | admin | Reject with optional reason |
-| GET | `/announcements` | user | Approved announcements; optional `priority`, `course` |
-| GET | `/announcements/mine` | user | Own announcements |
+| GET | `/announcements` | user | Approved announcements (paginated); optional `priority`, `course` |
+| GET | `/announcements/mine` | user | Own announcements (paginated) |
 | POST | `/announcements` | user | Create (admin auto-approved) (201) |
 | GET | `/announcements/{id}` | visible | Detail |
 | DELETE | `/announcements/{id}` | author/admin | Delete (204) |
-| GET | `/announcements/admin/queue?status=` | admin | Queue by status |
+| GET | `/announcements/admin/queue?status=` | admin | Queue by status (paginated) |
 | POST | `/announcements/{id}/approve` | admin | Approve |
 | POST | `/announcements/{id}/reject` | admin | Reject with optional reason |
 | POST | `/reports` | user | Create report (201) |
@@ -236,7 +254,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 | POST | `/reports/{id}/resolve` | admin | Resolve with optional note (409 if resolved) |
 | POST | `/reports/{id}/escalate` | admin | Escalate with optional note |
 | GET | `/admin/stats` | admin | Pending counts, totals, active reports, 10 recent activity items |
-| GET | `/admin/users?q=` | admin | Search users (max 200) |
+| GET | `/admin/users?q=` | admin | Search users (paginated, default 20 / max 100) |
 | PATCH | `/admin/users/{id}/role` | admin | Promote/demote; cannot demote self |
 
 Interactive docs at `http://localhost:8000/docs` (use **Authorize** with email as username).
@@ -248,6 +266,7 @@ Interactive docs at `http://localhost:8000/docs` (use **Authorize** with email a
 | `create-admin --email X --name "Name" [--password P]` | Create admin or promote existing account (prompts for password unless given) |
 | `set-role --email X --role admin\|student` | Change role |
 | `set-password --email X [--password P]` | Reset a user's password (forgot-password path) |
+| `cleanup-uploads [--grace-minutes N]` | Delete upload files not referenced by any note (default grace from `UPLOAD_ORPHAN_GRACE_MINUTES`) |
 
 ### 5.6 Migrations
 
@@ -355,16 +374,17 @@ flutter build web --release
 
 ## 8. Test Coverage Summary
 
-### Backend — 39 tests
-- `test_auth.py`: register/token/role, duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, profile update, change password, CLI password reset.
+### Backend — 45 tests
+- `test_auth.py`: register/token/role, duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, profile update, change password, CLI password reset, login/token shared rate limit (429 + Retry-After), registration rate limit.
 - `test_timetable.py`: create/list/get, privacy between users, validation (end after start, recurrence, colour), partial update, delete.
-- `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, bad file types/oversize/empty, filename path tricks, delete permissions.
-- `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management, health.
+- `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, valid magic-byte uploads, bad/mismatched content (415) and cleanup of rejected temp files, oversize/empty, filename path tricks, delete permissions, pagination envelope + boundary validation (422), orphan upload cleanup with grace period.
+- `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, announcement pagination, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management, user pagination, health.
 
-### Frontend — 16 tests (`test/widget_test.dart`)
+### Frontend — 18 tests (`test/widget_test.dart`)
 - Models: weekly recurrence occurrence, one-off event, report status API names.
-- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback.
+- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info.
 - AuthState: remember false/true token persistence.
+- Widgets: `AsyncList` loads the next page on demand with **Load more**.
 - App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, bundled brand asset + real feature highlights (no placeholder names), admin sign-in from the login form, phone-sized login layout without overflow, admin sees Admin tab.
 
 ---
@@ -382,7 +402,7 @@ flutter build web --release
 
 ## 10. Environment Notes (dev machine)
 
-- Python venv at `backend/.venv` (Python 3.12); pytest 39 passed in latest run.
+- Python venv at `backend/.venv` (Python 3.12); pytest 45 passed in latest run.
 - Flutter 3.50.3 stable; running `flutter analyze` may trigger implicit `pub get` and auto-exclude build/platform dirs in `analysis_options.yaml`.
 - `.vscode/settings.json` sets `cmake.sourceDirectory` to `frontend/windows`.
 - MySQL 8 service is expected on localhost:3306 with DB `acadlink_db`; not required for backend tests.
@@ -393,6 +413,7 @@ flutter build web --release
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | **Step 3 done (backend hardening):** auth login/register sliding-window rate limiting (429 + Retry-After), upload magic-byte/OOXML content validation (415 + temp cleanup), orphan-upload sweep (startup/periodic lifespan + `cli cleanup-uploads`, grace period), and page/page_size pagination envelopes across notes/announcements/admin users with frontend `PageResult` + **Load more**; backend 39 → 45 tests, frontend 16 → 18 tests. |
 | 2026-12-21 | **Phone account creation fix:** Android API base now tries `127.0.0.1:8000` (`adb reverse tcp:8000 tcp:8000`) and falls back to `10.0.2.2:8000`; `ApiClient` retries transport failures across candidates (including multipart uploads); added fallback test (16 passing). |
 | 2026-12-21 | **Login glass redesign & health alias:** added `/health` alias (tested both `/api/health` and `/health`); rebuilt login over full-bleed brand background with translucent frosted glass card and high-contrast navy/slate/blue palette, widget test asserts glass panel. |
 | 2026-12-21 | **Android build fixed:** migrated Gradle to AGP 9.3.1 / Gradle 9.5.0 / Kotlin 2.4.20 with `builtInKotlin`/`newDsl` disabled for plugin compatibility, upgraded plugins (`shared_preferences_android 2.5.5`, `url_launcher_android 6.3.35`, `file_picker 13.6.3`), migrated notes upload to `FilePicker.pickFile()` + `readAsBytes()`, verified debug APK build/install/launch on TECNO KM5 and web build; docs tests unchanged (15 passed). |
@@ -418,11 +439,11 @@ Work through these step by step; tick items and update the changelog as each com
 - [x] Removed the hidden `_asAdmin` login flag and admin-access check; admin login uses the normal form and role-based routing/tab visibility (covered by a new widget test).
 - [x] Kept the Terms / Privacy / Support info dialogs (real in-app explanations; no external policy pages exist yet).
 
-### Step 3 — Backend hardening
-- [ ] Add login/register rate limiting (or document deployment-level throttling).
-- [ ] Orphan upload cleanup: delete files when uploader is deleted, or add periodic sweep of `uploads/` against `notes.stored_name`.
-- [ ] Consider content sniffing/magic-byte checks in addition to extension whitelist.
-- [ ] Add pagination to note/announcement/admin user lists if data grows.
+### Step 3 — Backend hardening ✅ core (2026-12-21)
+- [x] Add login/register rate limiting (or document deployment-level throttling).
+- [x] Orphan upload cleanup: delete files when uploader is deleted, or add periodic sweep of `uploads/` against `notes.stored_name`.
+- [x] Consider content sniffing/magic-byte checks in addition to extension whitelist.
+- [x] Add pagination to note/announcement/admin user lists if data grows.
 - [ ] Optional: allow users to edit their own pending notes/announcements.
 
 ### Step 4 — Feature completeness

@@ -12,8 +12,10 @@ from app import moderation
 from app.config import get_settings
 from app.deps import AdminUser, CurrentUser, DbSession
 from app.models import ModerationStatus, Note, Role, User
-from app.schemas import DownloadLinkOut, NoteOut, RejectIn
+from app.pagination import PageQuery, page_out, paginate
+from app.schemas import DownloadLinkOut, NoteOut, PageOut, RejectIn
 from app.security import create_download_token, decode_token
+from app.uploads import UploadValidationError, validate_upload_content
 
 router = APIRouter(prefix="/notes", tags=["notes"])
 
@@ -73,28 +75,36 @@ def _safe_display_name(name: str) -> str:
 # ---------- Student endpoints ----------
 
 
-@router.get("", response_model=list[NoteOut])
+@router.get("", response_model=PageOut[NoteOut])
 def list_notes(
     user: CurrentUser,
     db: DbSession,
+    page: PageQuery,
     q: Annotated[str | None, Query(max_length=100)] = None,
     course: Annotated[str | None, Query(max_length=50)] = None,
-) -> list[Note]:
-    """Approved notes, newest first."""
+) -> PageOut[NoteOut]:
+    """Approved notes, newest first, paginated with page/page_size."""
     stmt = _note_query().where(Note.status == ModerationStatus.approved)
     if course:
         stmt = stmt.where(Note.course == course.strip().upper())
     if q and q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Note.title.ilike(like), Note.course.ilike(like), Note.description.ilike(like)))
-    return list(db.scalars(stmt.order_by(Note.created_at.desc(), Note.id.desc())))
+    stmt = stmt.order_by(Note.created_at.desc(), Note.id.desc())
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
-@router.get("/mine", response_model=list[NoteOut])
-def my_notes(user: CurrentUser, db: DbSession) -> list[Note]:
+@router.get("/mine", response_model=PageOut[NoteOut])
+def my_notes(user: CurrentUser, db: DbSession, page: PageQuery) -> PageOut[NoteOut]:
     """Everything the current user uploaded, including pending and rejected."""
-    stmt = _note_query().where(Note.uploader_id == user.id).order_by(Note.created_at.desc(), Note.id.desc())
-    return list(db.scalars(stmt))
+    stmt = (
+        _note_query()
+        .where(Note.uploader_id == user.id)
+        .order_by(Note.created_at.desc(), Note.id.desc())
+    )
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
 @router.post("", response_model=NoteOut, status_code=status.HTTP_201_CREATED)
@@ -137,6 +147,10 @@ async def upload_note(
                 out.write(chunk)
         if size == 0:
             raise HTTPException(422, "File is empty")
+        try:
+            validate_upload_content(destination, extension)
+        except UploadValidationError as exc:
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from exc
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
@@ -228,14 +242,20 @@ def download_note_file(note_id: int, token: Annotated[str, Query()], db: DbSessi
 # ---------- Admin moderation ----------
 
 
-@router.get("/admin/queue", response_model=list[NoteOut], tags=["admin"])
+@router.get("/admin/queue", response_model=PageOut[NoteOut], tags=["admin"])
 def moderation_queue(
     admin: AdminUser,
     db: DbSession,
+    page: PageQuery,
     status_filter: Annotated[ModerationStatus, Query(alias="status")] = ModerationStatus.pending,
-) -> list[Note]:
-    stmt = _note_query().where(Note.status == status_filter).order_by(Note.created_at.asc(), Note.id.asc())
-    return list(db.scalars(stmt))
+) -> PageOut[NoteOut]:
+    stmt = (
+        _note_query()
+        .where(Note.status == status_filter)
+        .order_by(Note.created_at.asc(), Note.id.asc())
+    )
+    items, total = paginate(db, stmt, page)
+    return page_out(items, total, page)
 
 
 @router.post("/{note_id}/approve", response_model=NoteOut, tags=["admin"])

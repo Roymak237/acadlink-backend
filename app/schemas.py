@@ -1,6 +1,6 @@
 import re
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Generic, TypeVar
 
 from pydantic import (
     AfterValidator,
@@ -68,6 +68,17 @@ Color = Annotated[str, StringConstraints(pattern=_COLOR_PATTERN)]
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+_T = TypeVar("_T")
+
+
+class PageOut(BaseModel, Generic[_T]):
+    items: list[_T]
+    total: int
+    page: int
+    page_size: int
+    pages: int
 
 
 # ---------- Auth ----------

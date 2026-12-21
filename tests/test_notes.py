@@ -1,9 +1,20 @@
+import io
 import os
+import time
+import zipfile
 
 from app.config import get_settings
 
 URL = "/api/notes"
 PDF = b"%PDF-1.4 fake pdf body"
+
+
+def docx_bytes() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "<w:document/>")
+    return buffer.getvalue()
 
 
 def upload(client, account, name="notes.pdf", content=PDF, title="Calc II", course="math202"):
@@ -30,29 +41,29 @@ def test_student_upload_waits_for_approval(client, student, other_student):
     assert note["uploader_name"] == "student"
 
     # Pending notes are hidden from everyone except the uploader and admins.
-    assert client.get(URL, headers=student.headers).json() == []
-    assert [n["id"] for n in client.get(f"{URL}/mine", headers=student.headers).json()] == [note["id"]]
+    assert client.get(URL, headers=student.headers).json()["items"] == []
+    assert [n["id"] for n in client.get(f"{URL}/mine", headers=student.headers).json()["items"]] == [note["id"]]
     assert client.get(f"{URL}/{note['id']}", headers=other_student.headers).status_code == 404
 
 
 def test_admin_upload_is_approved_immediately(client, admin, student):
     note = upload(client, admin).json()
     assert note["status"] == "approved"
-    assert [n["id"] for n in client.get(URL, headers=student.headers).json()] == [note["id"]]
+    assert [n["id"] for n in client.get(URL, headers=student.headers).json()["items"]] == [note["id"]]
 
 
 def test_moderation_flow(client, student, other_student, admin):
     note_id = upload(client, student).json()["id"]
 
     assert client.get(f"{URL}/admin/queue", headers=student.headers).status_code == 403
-    queue = client.get(f"{URL}/admin/queue", headers=admin.headers).json()
+    queue = client.get(f"{URL}/admin/queue", headers=admin.headers).json()["items"]
     assert [n["id"] for n in queue] == [note_id]
 
     assert client.post(f"{URL}/{note_id}/approve", headers=student.headers).status_code == 403
     approved = client.post(f"{URL}/{note_id}/approve", headers=admin.headers).json()
     assert approved["status"] == "approved"
     assert approved["reviewed_at"].endswith("Z")
-    assert client.get(f"{URL}/admin/queue", headers=admin.headers).json() == []
+    assert client.get(f"{URL}/admin/queue", headers=admin.headers).json()["items"] == []
     assert client.get(f"{URL}/{note_id}", headers=other_student.headers).status_code == 200
 
     rejected = client.post(f"{URL}/{note_id}/reject", json={"reason": "Copyrighted"}, headers=admin.headers).json()
@@ -66,7 +77,7 @@ def test_search(client, admin, student):
     upload(client, admin, title="Data structures", course="cs201")
 
     def titles(**params):
-        return [n["title"] for n in client.get(URL, params=params, headers=student.headers).json()]
+        return [n["title"] for n in client.get(URL, params=params, headers=student.headers).json()["items"]]
 
     assert titles(q="CHEM") == ["Organic chemistry summary"]
     assert titles(course="cs201") == ["Data structures"]
@@ -108,21 +119,104 @@ def test_link_stops_working_after_rejection(client, student, admin):
 
 
 def test_word_files_download_as_attachments(client, admin):
-    note_id = upload(client, admin, name="essay.docx", content=b"PK\x03\x04docx").json()["id"]
+    note_id = upload(client, admin, name="essay.docx", content=docx_bytes()).json()["id"]
     link = client.post(f"{URL}/{note_id}/download-link", headers=admin.headers).json()["url"]
     assert client.get(link).headers["content-disposition"].startswith("attachment;")
+
+
+def test_valid_upload_signatures(client, admin):
+    samples = [
+        ("notes.pdf", PDF),
+        ("photo.png", b"\x89PNG\r\n\x1a\nfake png"),
+        ("photo.jpg", b"\xff\xd8\xff\xe0fake jpg"),
+        ("legacy.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1fake ole"),
+        ("modern.docx", docx_bytes()),
+        ("plain.txt", b"hello text"),
+        ("readme.md", b"# Heading\n\nText"),
+    ]
+    for name, content in samples:
+        res = upload(client, admin, name=name, content=content)
+        assert res.status_code == 201, (name, res.text)
 
 
 def test_rejects_bad_files(client, student):
     assert upload(client, student, name="virus.exe").status_code == 415
     assert upload(client, student, name="page.html").status_code == 415
     assert upload(client, student, name="no-extension").status_code == 415
+    # Renaming a different file format doesn't pass the magic-byte checks.
+    assert upload(client, student, name="fake.pdf", content=b"<html>not a pdf</html>").status_code == 415
+    assert upload(client, student, name="fake.png", content=b"not a png").status_code == 415
+    assert upload(client, student, name="fake.jpg", content=b"not a jpg").status_code == 415
+    assert upload(client, student, name="fake.doc", content=b"not an ole document").status_code == 415
+    assert upload(client, student, name="fake.docx", content=b"PK\x03\x04not actually a zip").status_code == 415
+    assert upload(client, student, name="binary.txt", content=b"hello\x00world").status_code == 415
     assert upload(client, student, content=b"").status_code == 422
     too_big = b"x" * (get_settings().max_upload_mb * 1024 * 1024 + 1)
     assert upload(client, student, content=too_big).status_code == 413
     assert upload(client, student, title="   ").status_code == 422
     # Nothing half-written is left behind.
     assert stored_files() == []
+
+
+def test_pagination(client, admin, student):
+    ids = [
+        upload(client, admin, title=f"Note {i}", course=f"CS10{i}").json()["id"]
+        for i in range(5)
+    ]
+
+    first = client.get(URL, params={"page": 1, "page_size": 2}, headers=student.headers).json()
+    assert first["total"] == 5
+    assert first["page"] == 1
+    assert first["page_size"] == 2
+    assert first["pages"] == 3
+    assert len(first["items"]) == 2
+    assert [n["id"] for n in first["items"]] == [ids[-1], ids[-2]]
+
+    last = client.get(URL, params={"page": 3, "page_size": 2}, headers=student.headers).json()
+    assert [n["id"] for n in last["items"]] == [ids[0]]
+
+    filtered = client.get(URL, params={"q": "Note 1", "page_size": 2}, headers=student.headers).json()
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["id"] == ids[1]
+
+    mine = client.get(f"{URL}/mine", params={"page_size": 2}, headers=admin.headers).json()
+    assert mine["total"] == 5 and len(mine["items"]) == 2
+
+    queue = client.get(
+        f"{URL}/admin/queue",
+        params={"status": "approved", "page": 2, "page_size": 2},
+        headers=admin.headers,
+    ).json()
+    assert queue["total"] == 5 and queue["pages"] == 3 and len(queue["items"]) == 2
+
+    assert client.get(URL, params={"page": 0}, headers=student.headers).status_code == 422
+    assert client.get(URL, params={"page_size": 101}, headers=student.headers).status_code == 422
+    assert client.get(URL, params={"page_size": 0}, headers=student.headers).status_code == 422
+
+
+def test_orphan_upload_cleanup(client, admin):
+    from app.database import SessionLocal
+    from app.uploads import cleanup_orphan_uploads
+
+    upload_dir = get_settings().upload_path
+    upload(client, admin)
+    kept = next(upload_dir.iterdir())
+    fresh = upload_dir / "fresh.pdf"
+    fresh.write_bytes(PDF)
+    orphan = upload_dir / "orphan.pdf"
+    orphan.write_bytes(PDF)
+    old_time = time.time() - 7200
+    os.utime(orphan, (old_time, old_time))
+
+    with SessionLocal() as db:
+        # Old orphan is removed, but a file inside the grace period is kept.
+        assert cleanup_orphan_uploads(db, upload_dir, min_age_seconds=3600) == [orphan]
+    assert not orphan.exists() and fresh.exists() and kept.exists()
+
+    with SessionLocal() as db:
+        assert cleanup_orphan_uploads(db, upload_dir, min_age_seconds=0) == [fresh]
+    assert not fresh.exists()
+    assert kept.exists()
 
 
 def test_path_tricks_in_filename_are_neutralised(client, admin):

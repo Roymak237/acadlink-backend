@@ -10,6 +10,11 @@ os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["JWT_SECRET"] = "test-secret"
 os.environ["UPLOAD_DIR"] = _UPLOAD_DIR
 os.environ["MAX_UPLOAD_MB"] = "1"
+# Keep auth-rate-limit tests fast while still exercising the same code path.
+os.environ["LOGIN_RATE_LIMIT_ATTEMPTS"] = "5"
+os.environ["LOGIN_RATE_LIMIT_WINDOW_SECONDS"] = "60"
+os.environ["REGISTER_RATE_LIMIT_ATTEMPTS"] = "5"
+os.environ["REGISTER_RATE_LIMIT_WINDOW_SECONDS"] = "60"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -24,9 +29,11 @@ PASSWORD = "correct-horse-1"
 
 @pytest.fixture(autouse=True)
 def _fresh_db() -> Iterator[None]:
+    app.state.rate_limiter.reset()
     Base.metadata.create_all(engine)
     yield
     Base.metadata.drop_all(engine)
+    app.state.rate_limiter.reset()
     for entry in os.listdir(_UPLOAD_DIR):
         os.remove(os.path.join(_UPLOAD_DIR, entry))
 
