@@ -119,6 +119,7 @@ class UserOut(ORMModel):
     email: str
     name: str
     role: Role
+    is_active: bool
     created_at: UTCDateTime
 
 
@@ -308,3 +309,7 @@ class StatsOut(BaseModel):
 
 class RoleUpdateIn(BaseModel):
     role: Role
+
+
+class UserStatusIn(BaseModel):
+    is_active: bool

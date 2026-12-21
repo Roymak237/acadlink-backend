@@ -27,6 +27,8 @@ def _authenticate(db: DbSession, email: str, password: str) -> User:
         raise INVALID_LOGIN
     if not verify_password(password, user.password_hash):
         raise INVALID_LOGIN
+    if not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This account has been suspended")
     return user
 
 

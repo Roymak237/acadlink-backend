@@ -135,6 +135,102 @@ def test_admin_user_management(client, student, admin):
     assert client.patch("/api/admin/users/9999/role", json={"role": "admin"}, headers=admin.headers).status_code == 404
 
 
+def test_admin_suspend_and_delete_user_removes_content_and_files(client, student, other_student, admin):
+    from sqlalchemy import select
+
+    from app.config import get_settings
+    from app.database import SessionLocal
+    from app.models import Note
+
+    note = client.post(
+        "/api/notes",
+        data={"title": "User note", "course": "CS101"},
+        files={"file": ("a.pdf", b"%PDF-1.4")},
+        headers=student.headers,
+    ).json()
+    with SessionLocal() as db:
+        stored_name = db.scalar(select(Note.stored_name).where(Note.id == note["id"]))
+    path = get_settings().upload_path / stored_name
+    assert path.is_file()
+    client.post(ANN, json=ANNOUNCEMENT, headers=student.headers)
+    client.post(REP, json={"type": "Spam", "content": "x"}, headers=student.headers)
+    client.post(
+        "/api/timetable/events",
+        json={
+            "title": "Lecture",
+            "start_time": "2026-09-07T09:00:00Z",
+            "end_time": "2026-09-07T10:00:00Z",
+            "color": "#3B82F6",
+        },
+        headers=student.headers,
+    )
+    link = client.post(f"/api/notes/{note['id']}/download-link", headers=student.headers).json()["url"]
+
+    # Only admins can manage other users.
+    assert client.patch(
+        f"/api/admin/users/{student.id}/status", json={"is_active": False}, headers=other_student.headers
+    ).status_code == 403
+    assert client.delete(f"/api/admin/users/{student.id}", headers=other_student.headers).status_code == 403
+    # Self suspension/deletion is blocked; missing users are 404.
+    assert client.patch(
+        f"/api/admin/users/{admin.id}/status", json={"is_active": False}, headers=admin.headers
+    ).status_code == 409
+    assert client.delete(f"/api/admin/users/{admin.id}", headers=admin.headers).status_code == 409
+    assert client.patch(
+        "/api/admin/users/9999/status", json={"is_active": False}, headers=admin.headers
+    ).status_code == 404
+    assert client.delete("/api/admin/users/9999", headers=admin.headers).status_code == 404
+
+    # Suspension signs the user out everywhere, including signed download links.
+    suspended = client.patch(f"/api/admin/users/{student.id}/status", json={"is_active": False}, headers=admin.headers)
+    assert suspended.status_code == 200 and suspended.json()["is_active"] is False
+    assert client.get(link).status_code == 401
+    assert client.get(ANN, headers=student.headers).status_code == 401
+
+    # Reactivation restores access; suspend again, then delete.
+    active = client.patch(f"/api/admin/users/{student.id}/status", json={"is_active": True}, headers=admin.headers)
+    assert active.json()["is_active"] is True
+    assert client.get(link).status_code == 200
+    client.patch(f"/api/admin/users/{student.id}/status", json={"is_active": False}, headers=admin.headers)
+    assert client.delete(f"/api/admin/users/{student.id}", headers=admin.headers).status_code == 204
+    assert client.delete(f"/api/admin/users/{student.id}", headers=admin.headers).status_code == 404
+
+    # Owned rows and stored files are gone; other users' queues stay clean.
+    assert not path.exists()
+    assert client.get(link).status_code == 401
+    assert [u["id"] for u in client.get("/api/admin/users", headers=admin.headers).json()["items"]] == [
+        admin.id,
+        other_student.id,
+    ]
+    assert client.get(f"/api/notes/{note['id']}", headers=admin.headers).status_code == 404
+    assert client.get("/api/notes/admin/queue", headers=admin.headers).json()["items"] == []
+    assert client.get("/api/announcements/admin/queue", headers=admin.headers).json()["items"] == []
+    assert client.get("/api/reports", headers=admin.headers).json() == []
+
+
+def test_deleting_moderator_keeps_content_but_clears_reviewer(client, student, other_student, admin):
+    from app.database import SessionLocal
+    from app.models import Note
+
+    promoted = client.patch(f"/api/admin/users/{other_student.id}/role", json={"role": "admin"}, headers=admin.headers)
+    assert promoted.status_code == 200
+
+    note = client.post(
+        "/api/notes",
+        data={"title": "Keep me", "course": "CS101"},
+        files={"file": ("a.pdf", b"%PDF-1.4")},
+        headers=student.headers,
+    ).json()
+    approved = client.post(f"/api/notes/{note['id']}/approve", headers=other_student.headers).json()
+    assert approved["status"] == "approved"
+
+    assert client.delete(f"/api/admin/users/{other_student.id}", headers=admin.headers).status_code == 204
+    with SessionLocal() as db:
+        kept = db.get(Note, note["id"])
+        assert kept is not None and kept.status == "approved" and kept.reviewed_by_id is None
+    assert client.get(f"/api/notes/{note['id']}", headers=admin.headers).json()["title"] == "Keep me"
+
+
 def test_announcement_and_user_pagination(client, student, admin):
     ids = [
         client.post(ANN, json={**ANNOUNCEMENT, "title": f"Post {i}"}, headers=admin.headers).json()["id"]

@@ -239,7 +239,7 @@ def download_note_file(note_id: int, token: Annotated[str, Query()], db: DbSessi
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Download link is invalid or has expired")
     user = db.get(User, user_id)
-    if user is None:
+    if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Download link is invalid or has expired")
     # Visibility is re-checked so a link stops working if the note is rejected.
     note = _get_visible_note(db, note_id, user)

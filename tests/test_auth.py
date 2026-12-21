@@ -80,6 +80,28 @@ def test_token_for_deleted_user_is_rejected(client, student):
     assert client.get("/api/auth/me", headers=student.headers).status_code == 401
 
 
+def test_suspended_user_is_locked_out_until_reactivated(client, student, admin):
+    ok = client.post("/api/auth/login", json={"email": student.email, "password": PASSWORD})
+    assert ok.status_code == 200
+
+    suspended = client.patch(f"/api/admin/users/{student.id}/status", json={"is_active": False}, headers=admin.headers)
+    assert suspended.status_code == 200
+    assert suspended.json()["is_active"] is False
+
+    # Existing tokens stop working; fresh logins explain the suspension.
+    assert client.get("/api/auth/me", headers=student.headers).status_code == 401
+    blocked = client.post("/api/auth/login", json={"email": student.email, "password": PASSWORD})
+    assert blocked.status_code == 403
+    assert "suspended" in blocked.json()["detail"].lower()
+    assert client.post("/api/auth/login", json={"email": student.email, "password": "wrong-password"}).status_code == 401
+    assert client.post("/api/auth/token", data={"username": student.email, "password": PASSWORD}).status_code == 403
+
+    active = client.patch(f"/api/admin/users/{student.id}/status", json={"is_active": True}, headers=admin.headers)
+    assert active.json()["is_active"] is True
+    assert client.get("/api/auth/me", headers=student.headers).status_code == 200
+    assert client.post("/api/auth/login", json={"email": student.email, "password": PASSWORD}).status_code == 200
+
+
 def test_update_profile_name(client, student):
     res = client.patch("/api/auth/me", json={"name": "  Updated Name  "}, headers=student.headers)
     assert res.status_code == 200

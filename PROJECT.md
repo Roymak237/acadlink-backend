@@ -22,15 +22,23 @@ The repository contains two applications:
 
 | Check | Status |
 |---|---|
-| Backend tests (`pytest`) | ✅ 47 passed |
-| Frontend tests (`flutter test`) | ✅ 21 passed |
+| Backend tests (`pytest`) | ✅ 50 passed |
+| Frontend tests (`flutter test`) | ✅ 23 passed |
 | `flutter analyze` | ✅ 0 errors/warnings, 13 info lints (`material.dart` SDK deprecation notice) |
 | `flutter build web --release` | ✅ builds to `frontend/build/web` |
 | Android debug build (`flutter build apk --debug`) | ✅ built, installed, and launched on TECNO KM5 (Android 15 / API 35) |
-| Databases | MySQL schema via Alembic revision `6713e6d625cb` (initial schema) |
+| Databases | MySQL schema via Alembic revision `9f2c1a7b4d8e` (adds `users.is_active`; initial schema `6713e6d625cb`) |
 | Git repositories | ✅ split into two public repos (`main`): `Roymak237/acadlink-backend` (`backend/`) and `Roymak237/acadlink-frontend` (`frontend/`); root folder is no longer a git repo |
 
 ### Completed in this cycle (2026-12-18 – 2026-12-21)
+
+**Admin user management: suspend & delete (2026-12-21)**
+- **Backend:** added `users.is_active` (`Boolean`, default true) with Alembic revision `9f2c1a7b4d8e`; applied to local MySQL (`alembic upgrade head`). `UserOut` now includes `is_active`.
+  - `PATCH /api/admin/users/{id}/status` suspends/reactivates an account; admins can't suspend themselves (`409`).
+  - `DELETE /api/admin/users/{id}` removes the account and its owned notes (and stored files), announcements, reports and timetable events; review/handling references from other rows are cleared (`SET NULL`). Admins can't delete themselves (`409`).
+  - Suspended accounts are immediately locked out: existing JWTs fail with `401` (all routes + signed download links) and login/OAuth2 returns `403` with a suspended message; wrong passwords still return the normal `401`. Reactivating restores access. Admin password reset remains the existing CLI `set-password` flow.
+- **Frontend:** `User.isActive`; `ApiClient.setUserActive` / `deleteUser`. Admin **Users** rows show a red **Suspended** chip and a row menu with role toggle, Suspend/Reactivate, and Delete user, each behind a confirmation dialog; the list reloads after each action.
+- **Tests:** backend 47 → 50 passed (`test_auth.py`, `test_moderation.py` cover auth lockout, admin permissions/self-guards/404s, reactivation, content/file cleanup and moderator reference clearing); frontend 21 → 23 passed (API calls + Users tab suspend/delete widget flow). `flutter analyze` unchanged at 13 pre-existing infos.
 
 **Edit own pending notes/announcements (2026-12-21)**
 - **Backend:** added `PATCH /api/notes/{id}` (owner only) and `PATCH /api/announcements/{id}` (author only) with partial-update schemas `NoteUpdate` / `AnnouncementUpdate`. Only items still `pending` can be edited (`409` after approval/rejection or for admin auto-approved posts); non-owners get `404` when the item is hidden or `403` if visible (e.g. an admin editing someone else's pending note). Notes accept `title`, `course` (normalized uppercase) and `description` (`null` clears it); announcements accept `title`, `course`, `content`, `priority`. Missing fields are kept, required fields can't be `null`/blank/invalid (`422`). File replacement is deliberately out of scope for notes — delete and re-upload instead. No schema change/migration.
@@ -125,7 +133,7 @@ Acadlink/
 ├─ backend/
 │  ├─ .env                         local secrets (ignored by git; DO NOT share)
 │  ├─ .env.example                 template for configuration
-│  ├─ alembic.ini, alembic/        migrations (env.py, versions/6713e6d625cb_initial_schema.py)
+│  ├─ alembic.ini, alembic/        migrations (env.py, versions/6713e6d625cb_initial_schema.py, 9f2c1a7b4d8e_add_user_is_active.py)
 │  ├─ app/
 │  │  ├─ main.py                   app factory, CORS, routers, /api/health
 │  │  ├─ config.py                 pydantic-settings Settings, get_settings()
@@ -198,7 +206,7 @@ Acadlink/
 
 ### 5.2 Data Model
 
-- **User**: `id`, `email` (unique, lowercased), `name`, `password_hash` (bcrypt), `role` (`student` | `admin`), `created_at`.
+- **User**: `id`, `email` (unique, lowercased), `name`, `password_hash` (bcrypt), `role` (`student` | `admin`), `is_active` (default true; suspended accounts keep data but can't sign in), `created_at`.
 - **TimetableEvent**: `id`, `user_id` (FK CASCADE), `title`, `start_time`, `end_time`, `recurrence_rule` (`FREQ=WEEKLY;BYDAY=MO,WE` only; validated/normalized), `color` (`#RRGGBB`), `location`, `notes`, `created_at`, `updated_at`. Private to owner.
 - **Note**: `id`, `uploader_id`, `title`, `course` (uppercased, max 50), `description`, `file_name`, `stored_name` (unique), `file_size`, `content_type`, `status` (`pending`/`approved`/`rejected`), `rejection_reason`, `reviewed_by_id`, `reviewed_at`, `created_at`.
 - **Announcement**: `id`, `author_id`, `title`, `course` (default `All Courses`), `content`, `priority` (`low`/`medium`/`high`), `status`, `rejection_reason`, `reviewed_by_id`, `reviewed_at`, `created_at`.
@@ -219,6 +227,7 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 - Upload hygiene: files unreferenced by `notes.stored_name` are swept at startup + every `UPLOAD_CLEANUP_INTERVAL_MINUTES` (or via CLI); files younger than `UPLOAD_ORPHAN_GRACE_MINUTES` are kept to avoid racing in-flight uploads.
 - Reports: student can create and list own; only admins list all, resolve, escalate. Resolved reports can't change (409). Escalated can still be resolved.
 - Admin: cannot demote self (409); user list is paginated (default 20, max 100); search matches name/email.
+- Admin user lifecycle: `PATCH /admin/users/{id}/status` suspends/reactivates (self-suspend 409); `DELETE /admin/users/{id}` removes the user, owned notes/announcements/reports/timetable events and stored note files, and clears moderation/report references to that user (self-delete 409, missing 404). Suspended users get `401` on existing tokens/download links and `403` on login with the right password (wrong password still `401`); reactivating restores access.
 - Pagination: notes browse/mine/admin queue, announcements browse/mine/admin queue and admin users accept `page` (>=1) and `page_size` (1–100, default 20) and return `{"items": [...], "total": n, "page": p, "page_size": s, "pages": k}`; invalid params return `422`.
 
 ### 5.4 API Endpoints (base `/api`)
@@ -265,6 +274,8 @@ Enums are stored as `VARCHAR(20)` (`native_enum=False`) with validation. Old Pri
 | GET | `/admin/stats` | admin | Pending counts, totals, active reports, 10 recent activity items |
 | GET | `/admin/users?q=` | admin | Search users (paginated, default 20 / max 100) |
 | PATCH | `/admin/users/{id}/role` | admin | Promote/demote; cannot demote self |
+| PATCH | `/admin/users/{id}/status` | admin | Suspend/reactivate (`{"is_active": bool}`); cannot suspend self (409) |
+| DELETE | `/admin/users/{id}` | admin | Delete user + owned notes/files/announcements/reports/timetable; cannot delete self (409) |
 
 Interactive docs at `http://localhost:8000/docs` (use **Authorize** with email as username).
 
@@ -322,7 +333,7 @@ Shell adapts at ≥800px: `NavigationRail` on wide screens, bottom `NavigationBa
 | Announcements (`announcements_screen.dart`) | Tabs All / My posts; create dialog (title, optional course default "All Courses", priority segmented, content); edit own pending posts in the same prefilled dialog; delete own/admin; priority + moderation chips; rejection reason |
 | Report (`report_screen.dart`) | Tabs Submit / My reports; type dropdown, optional user involved, priority, content; history cards with status, admin note, updated time |
 | Profile (`profile_screen.dart`) | Gradient profile card (initials, role, member since); edit name; change password (current + new, show/hide, 8+ chars); sign out |
-| Admin (`admin_screen.dart`) | 5 tabs: Overview (dashboard header, stat cards tap-to-tab, recent activity, refresh); Notes queue (Pending/Approved/Rejected chips, open file, approve, reject with reason); Announcements queue (same filters/actions); Reports (All/Under review/Resolved/Escalated chips, escalate/resolve with note); Users (search, make/remove admin with confirm, self marked "You") |
+| Admin (`admin_screen.dart`) | 5 tabs: Overview (dashboard header, stat cards tap-to-tab, recent activity, refresh); Notes queue (Pending/Approved/Rejected chips, open file, approve, reject with reason); Announcements queue (same filters/actions); Reports (All/Under review/Resolved/Escalated chips, escalate/resolve with note); Users (search, row menu with make/remove admin with confirm, suspend/reactivate with confirm, delete user with confirm, red Suspended chip, self marked "You") |
 
 ### 6.4 App configuration notes
 
@@ -383,17 +394,17 @@ flutter build web --release
 
 ## 8. Test Coverage Summary
 
-### Backend — 47 tests
-- `test_auth.py`: register/token/role, duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, profile update, change password, CLI password reset, login/token shared rate limit (429 + Retry-After), registration rate limit.
+### Backend — 50 tests
+- `test_auth.py`: register/token/role, duplicate email case-insensitively, validation, login, OAuth2 form, protected routes, download-vs-access token type, deleted user token, suspended account lockout (old token 401, login/OAuth 403, wrong password 401, reactivation restores access), profile update, change password, CLI password reset, login/token shared rate limit (429 + Retry-After), registration rate limit.
 - `test_timetable.py`: create/list/get, privacy between users, validation (end after start, recurrence, colour), partial update, delete.
 - `test_notes.py`: student upload pending, admin upload auto-approved, moderation flow, search/filter, download link scoping, link stops after rejection, attachment vs inline headers, valid magic-byte uploads, bad/mismatched content (415) and cleanup of rejected temp files, oversize/empty, filename path tricks, owner edit pending note (partial/full, null description clears, course uppercasing, 403/404/409/422 rules), delete permissions, pagination envelope + boundary validation (422), orphan upload cleanup with grace period.
-- `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, author edit pending announcement (partial/full, validation, 403/404/409 rules), announcement pagination, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management, user pagination, health.
+- `test_moderation.py`: announcement moderation/auto-approve/filters/validate/delete, author edit pending announcement (partial/full, validation, 403/404/409 rules), announcement pagination, full reports flow (mine, admin filter, escalate, resolve, 409), admin stats, admin user management (role changes), admin suspend/delete lifecycle (403 non-admin, 409 self, 404 missing, suspension 401 on routes + download links, reactivation, deletion of notes/files/announcements/reports/events, moderator reference `SET NULL`), user pagination, health.
 
-### Frontend — 21 tests (`test/widget_test.dart`)
+### Frontend — 23 tests (`test/widget_test.dart`)
 - Models: weekly recurrence occurrence, one-off event, report status API names.
-- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info, PATCH updates for notes and announcements.
+- ApiClient: FastAPI validation error formatting, bearer token + 401 callback, Android localhost→emulator host fallback, paginated response + next-page info, PATCH updates for notes and announcements, admin user status PATCH + user DELETE.
 - AuthState: remember false/true token persistence.
-- Widgets: `AsyncList` loads the next page on demand with **Load more**; pending-note edit dialog from My uploads and pending-announcement edit dialog from My posts (prefill, save, non-pending items have no Edit action).
+- Widgets: `AsyncList` loads the next page on demand with **Load more**; pending-note edit dialog from My uploads and pending-announcement edit dialog from My posts (prefill, save, non-pending items have no Edit action); admin Users tab suspend + delete flows with confirmation and reload.
 - App: login flow to timetable (student has no Admin tab), forgot-password dialog, My Reports rendering, admin notes queue status filtering, bundled brand asset + real feature highlights (no placeholder names), admin sign-in from the login form, phone-sized login layout without overflow, admin sees Admin tab.
 
 ---
@@ -411,7 +422,7 @@ flutter build web --release
 
 ## 10. Environment Notes (dev machine)
 
-- Python venv at `backend/.venv` (Python 3.12); pytest 47 passed in latest run.
+- Python venv at `backend/.venv` (Python 3.12); pytest 50 passed in latest run.
 - Flutter 3.50.3 stable; running `flutter analyze` may trigger implicit `pub get` and auto-exclude build/platform dirs in `analysis_options.yaml`.
 - `.vscode/settings.json` sets `cmake.sourceDirectory` to `frontend/windows`.
 - MySQL 8 service is expected on localhost:3306 with DB `acadlink_db`; not required for backend tests.
@@ -422,6 +433,7 @@ flutter build web --release
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | **Admin suspend/delete users:** added `users.is_active` (migration `9f2c1a7b4d8e`, applied locally), `PATCH /api/admin/users/{id}/status` + `DELETE /api/admin/users/{id}` (self-guards 409, missing 404); suspended users lose existing tokens/download links (401) and get 403 on login/OAuth; deletion removes notes/files, announcements, reports, timetable events and clears moderation references. Flutter Users tab gets Suspended chip + row menu (role, suspend/reactivate, delete) with confirmations. Backend 47 → 50 tests, frontend 21 → 23 tests. Admin password reset remains CLI `set-password`. |
 | 2026-12-21 | **Edit own pending notes/announcements:** `PATCH /api/notes/{id}` (uploader) and `PATCH /api/announcements/{id}` (author) for `pending` items only (403 non-owner, 404 hidden, 409 moderated, 422 validation); Flutter edit actions + prefilled dialogs in My uploads / My posts; smoke coverage; backend 45 → 47 tests, frontend 18 → 21 tests. Repos now live as `Roymak237/acadlink-backend` and `Roymak237/acadlink-frontend`. |
 | 2026-12-21 | **Step 3 done (backend hardening):** auth login/register sliding-window rate limiting (429 + Retry-After), upload magic-byte/OOXML content validation (415 + temp cleanup), orphan-upload sweep (startup/periodic lifespan + `cli cleanup-uploads`, grace period), and page/page_size pagination envelopes across notes/announcements/admin users with frontend `PageResult` + **Load more**; backend 39 → 45 tests, frontend 16 → 18 tests. |
 | 2026-12-21 | **Phone account creation fix:** Android API base now tries `127.0.0.1:8000` (`adb reverse tcp:8000 tcp:8000`) and falls back to `10.0.2.2:8000`; `ApiClient` retries transport failures across candidates (including multipart uploads); added fallback test (16 passing). |
@@ -457,7 +469,7 @@ Work through these step by step; tick items and update the changelog as each com
 - [x] Optional: allow users to edit their own pending notes/announcements. (2026-12-21)
 
 ### Step 4 — Feature completeness
-- [ ] Admin: delete or suspend users; optionally reset password from admin UI (secure flow).
+- [x] Admin: delete or suspend users; optionally reset password from admin UI (secure flow). (2026-12-21: suspend/reactivate/delete shipped; admin password reset remains CLI `set-password`)
 - [ ] Admin: moderation queues could link to reported/rejected details; batch actions.
 - [ ] Student: note course autocomplete/suggestions; download count; bookmarking.
 - [ ] Reports: allow reopening or adding follow-up comment; report detail view.
